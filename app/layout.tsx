@@ -1,9 +1,24 @@
 import type { Metadata, Viewport } from "next";
+import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { ServiceWorkerRegistrar } from "@/components/ServiceWorkerRegistrar";
 
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-jakarta",
+  display: "swap",
+});
+
+const jetBrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  variable: "--font-jetbrains",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "YakaFast — Prepaid Yaka Electricity Tokens",
+  title: "YakaFast — Instant Yaka Tokens",
   description:
     "Buy prepaid UEDCL / Yaka electricity tokens in Uganda via MTN MoMo & Airtel Money.",
   manifest: "/manifest.json",
@@ -36,8 +51,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className="min-h-dvh bg-[#070908] text-[#F4F7F5] selection:bg-[#00D26A]/30 selection:text-[#F4F7F5]">
+    <html
+      lang="en"
+      className={`${plusJakartaSans.variable} ${jetBrainsMono.variable}`}
+    >
+      <body className="min-h-dvh bg-[#070908] font-sans text-[#F4F7F5] selection:bg-[#00D26A]/30 selection:text-[#F4F7F5]">
         <ServiceWorkerRegistrar />
         {children}
       </body>
