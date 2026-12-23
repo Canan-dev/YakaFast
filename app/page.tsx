@@ -351,32 +351,63 @@ export default function YakaFastApp() {
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
   }, []);
 
-  const persistMeters = (next: SavedMeter[]) => {
-    setSavedMeters(next);
-    try {
-      window.localStorage.setItem(METERS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage errors
-    }
-  };
-
   const handleSaveMeter = (overrideLabel?: string) => {
-    if (!isValidMeterNumber(meterDigits)) {
+    const cleanNumber = meterDigits.replace(/\D/g, "").slice(0, 11);
+    if (!isValidMeterNumber(cleanNumber)) {
       setFormError("Enter an 11-digit meter number before saving.");
       return;
     }
-    const label = (overrideLabel ?? meterNickname).trim() || "Home";
-    const filtered = savedMeters.filter((m) => m.number !== meterDigits);
-    persistMeters(
-      [{ number: meterDigits, nickname: label }, ...filtered].slice(0, 6)
-    );
+    const finalLabel = (overrideLabel ?? meterNickname).trim() || "Home";
+
+    setSavedMeters((prev) => {
+      let existing: SavedMeter[] = prev;
+      try {
+        const raw = window.localStorage.getItem(METERS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length >= prev.length) {
+            existing = parsed;
+          }
+        }
+      } catch {
+        // fallback to React state
+      }
+
+      const filtered = existing.filter((m) => m.number !== cleanNumber);
+      const updated = [
+        { nickname: finalLabel, number: cleanNumber },
+        ...filtered,
+      ].slice(0, 5);
+
+      try {
+        window.localStorage.setItem(
+          METERS_STORAGE_KEY,
+          JSON.stringify(updated)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return updated;
+    });
+
     setMeterNickname("");
     setShowSaveMeter(false);
     setFormError(null);
   };
 
-  const handleRemoveSavedMeter = (number: string) => {
-    persistMeters(savedMeters.filter((m) => m.number !== number));
+  const handleRemoveSavedMeter = (targetNumber: string) => {
+    setSavedMeters((prev) => {
+      const updated = prev.filter((m) => m.number !== targetNumber);
+      try {
+        window.localStorage.setItem(
+          METERS_STORAGE_KEY,
+          JSON.stringify(updated)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return updated;
+    });
   };
 
   const handleUssdFallback = async (code: string, label: string) => {
@@ -825,15 +856,15 @@ export default function YakaFastApp() {
                         </span>
                       </div>
 
-                      {/* Always-visible Saved Meters Row */}
-                      <div className="mb-3 flex flex-wrap items-center gap-2">
+                      {/* Always-visible Saved Meters Row (horizontal scrollable) */}
+                      <div className="no-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-0.5">
                         {savedMeters.map((m) => {
                           const selected = meterDigits === m.number;
                           return (
                             <motion.div
                               key={m.number}
                               whileTap={FAST_TAP}
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium backdrop-blur-md transition ${
+                              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium backdrop-blur-md transition ${
                                 selected
                                   ? "border-[#00D26A]/70 bg-[#00D26A]/15 text-[#00D26A] shadow-[0_0_12px_rgba(0,210,106,0.18)]"
                                   : "border-white/[0.08] bg-[#0B0E0C]/75 text-[#F4F7F5]"
@@ -846,7 +877,7 @@ export default function YakaFastApp() {
                                   setShowSaveMeter(false);
                                   setFormError(null);
                                 }}
-                                className="flex items-center gap-1"
+                                className="flex items-center gap-1 whitespace-nowrap"
                               >
                                 <span>{m.nickname}</span>
                                 <span className="font-mono text-[12px] opacity-75">
@@ -869,7 +900,7 @@ export default function YakaFastApp() {
                           whileTap={FAST_TAP}
                           type="button"
                           onClick={() => setShowSaveMeter((v) => !v)}
-                          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#00D26A]/45 bg-[#00D26A]/10 px-3 py-1.5 text-[13px] font-medium text-[#00D26A] transition hover:bg-[#00D26A]/15"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-[#00D26A]/45 bg-[#00D26A]/10 px-3 py-1.5 text-[13px] font-medium whitespace-nowrap text-[#00D26A] transition hover:bg-[#00D26A]/15"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           Save

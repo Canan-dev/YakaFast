@@ -75,3 +75,12 @@ input:-webkit-autofill:active {
 .safe-pb {
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
