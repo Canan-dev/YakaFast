@@ -1,7 +1,8 @@
-const CACHE_NAME = "yakafast-v1";
+const CACHE_NAME = "yakafast-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
+  "/logo-icon.png",
   "/logo.png",
   "/icon-192.png",
   "/icon-512.png",
