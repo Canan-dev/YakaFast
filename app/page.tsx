@@ -72,7 +72,8 @@ const FAST_TAP = {
 
 export default function YakaFastApp() {
   const [activeTab, setActiveTab] = useState<TabId>("buy");
-  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [isOnline, setIsOnline] = useState(true);
+  const [mounted, setMounted] = useState(false);
   const [uid, setUid] = useState<string | null>(null);
 
   // Buy Yaka state
@@ -147,9 +148,9 @@ export default function YakaFastApp() {
     [estAmount]
   );
 
-  // Online/offline detection
+  // Online/offline detection (only read navigator.onLine after mount)
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    setMounted(true);
     setIsOnline(navigator.onLine);
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -1246,13 +1247,15 @@ export default function YakaFastApp() {
                             </span>
                           ) : null}
                           <span>
-                            {new Date(item.createdAt).toLocaleDateString(
-                              "en-UG",
-                              {
-                                day: "numeric",
-                                month: "short",
-                              }
-                            )}
+                            {mounted
+                              ? new Date(item.createdAt).toLocaleDateString(
+                                  "en-UG",
+                                  {
+                                    day: "numeric",
+                                    month: "short",
+                                  }
+                                )
+                              : ""}
                           </span>
                         </div>
 

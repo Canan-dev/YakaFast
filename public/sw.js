@@ -1,4 +1,4 @@
-const CACHE_NAME = "yakafast-v2";
+const CACHE_NAME = "yakafast-v3";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -37,6 +37,22 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
+
+  // Network-first for HTML navigations to avoid stale HTML hydration mismatches
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === "basic") {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((c) => c || caches.match("/")))
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(request).then((cached) => {
