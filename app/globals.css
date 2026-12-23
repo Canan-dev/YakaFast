@@ -43,6 +43,17 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
+/* Keep browser-autofilled inputs dark charcoal instead of blue-gray */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px #0b0e0c inset !important;
+  -webkit-text-fill-color: #f4f7f5 !important;
+  caret-color: #f4f7f5;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
 /* Dark iOS-style Liquid Glass surfaces */
 .liquid-glass {
   background: rgba(17, 22, 19, 0.7);
