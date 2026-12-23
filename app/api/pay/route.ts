@@ -43,6 +43,25 @@ export async function POST(req: NextRequest) {
     const totalAmount = powerAmount + serviceFee;
     const units = estimateUnits(powerAmount);
 
+    // DEMO_MODE fallback when Ssentezo credentials are not set or explicitly enabled
+    if (
+      !process.env.SSENTEZO_API_USER ||
+      process.env.SSENTEZO_DEMO_MODE === "true"
+    ) {
+      return NextResponse.json({
+        success: true,
+        demoMode: true,
+        externalReference,
+        meterNumber: rawMeter,
+        msisdn,
+        powerAmount,
+        serviceFee,
+        totalAmount,
+        units,
+        status: "PENDING",
+      });
+    }
+
     const { baseUrl, isConfigured, authHeader } = getSsentezoConfig();
     if (!isConfigured) {
       return NextResponse.json(

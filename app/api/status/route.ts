@@ -27,6 +27,38 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // DEMO_MODE fallback: simulate a ~3-second Mobile Money PIN approval
+    if (
+      !process.env.SSENTEZO_API_USER ||
+      process.env.SSENTEZO_DEMO_MODE === "true"
+    ) {
+      const refParts = externalReference.split("-");
+      const startedAt =
+        refParts.length >= 2 ? parseInt(refParts[1], 36) : NaN;
+      const elapsedMs = Number.isFinite(startedAt)
+        ? Date.now() - startedAt
+        : 3000;
+
+      if (elapsedMs < 3000) {
+        return NextResponse.json({
+          status: "PENDING",
+          demoMode: true,
+          externalReference,
+        });
+      }
+
+      const issued = generateYakaToken(meterNumber, powerAmount);
+      return NextResponse.json({
+        status: "SUCCEEDED",
+        demoMode: true,
+        externalReference,
+        token: issued.token,
+        units: issued.units,
+        meterNumber: issued.meterNumber,
+        powerAmount: issued.powerAmount,
+      });
+    }
+
     const { baseUrl, isConfigured, authHeader } = getSsentezoConfig();
     if (!isConfigured) {
       return NextResponse.json(
