@@ -45,6 +45,7 @@ import {
 type TabId = "buy" | "vault" | "estimator";
 
 const METERS_STORAGE_KEY = "yakafast_meters";
+const SAVED_TOKENS_STORAGE_KEY = "yakafast_saved_tokens";
 const PRESET_AMOUNTS = [
   { label: "5k", value: 5000 },
   { label: "10k", value: 10000 },
@@ -91,8 +92,18 @@ export default function YakaFastApp() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [ussdNotice, setUssdNotice] = useState<string | null>(null);
 
+  // Meter verification state
+  const [verifyingMeter, setVerifyingMeter] = useState(false);
+  const [verifiedOwner, setVerifiedOwner] = useState<string | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+
   // Token Vault state
-  const [transactions, setTransactions] = useState<YakaTransaction[]>([]);
+  const [firestoreTransactions, setFirestoreTransactions] = useState<
+    YakaTransaction[]
+  >([]);
+  const [localSavedTokens, setLocalSavedTokens] = useState<YakaTransaction[]>(
+    []
+  );
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [smsTokenInput, setSmsTokenInput] = useState("");
   const [smsMeterInput, setSmsMeterInput] = useState("");
@@ -150,7 +161,7 @@ export default function YakaFastApp() {
     };
   }, []);
 
-  // Load saved meters from localStorage
+  // Load saved meters and locally cached tokens from localStorage
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -164,7 +175,100 @@ export default function YakaFastApp() {
     } catch {
       // ignore storage errors
     }
+    try {
+      const rawTokens = window.localStorage.getItem(SAVED_TOKENS_STORAGE_KEY);
+      if (rawTokens) {
+        const parsed = JSON.parse(rawTokens);
+        if (Array.isArray(parsed)) {
+          setLocalSavedTokens(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
+
+  const persistLocalToken = useCallback((tx: YakaTransaction) => {
+    setLocalSavedTokens((prev) => {
+      const filtered = prev.filter((item) => item.id !== tx.id);
+      const next = [tx, ...filtered].sort(
+        (a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)
+      );
+      try {
+        window.localStorage.setItem(
+          SAVED_TOKENS_STORAGE_KEY,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const removeLocalToken = useCallback((id: string) => {
+    setLocalSavedTokens((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        window.localStorage.setItem(
+          SAVED_TOKENS_STORAGE_KEY,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Automatically verify Yaka meter owner whenever 11 digits are entered
+  useEffect(() => {
+    if (meterDigits.length !== 11) {
+      setVerifyingMeter(false);
+      setVerifiedOwner(null);
+      setVerifyError(null);
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setVerifyingMeter(false);
+      setVerifiedOwner(null);
+      setVerifyError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setVerifyingMeter(true);
+    setVerifiedOwner(null);
+    setVerifyError(null);
+
+    fetch("/api/verify-meter", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ meterNumber: meterDigits }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data.valid && data.ownerName) {
+          setVerifiedOwner(String(data.ownerName));
+        } else {
+          setVerifyError(data.error || "Could not verify meter name.");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVerifyError(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setVerifyingMeter(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [meterDigits]);
 
   // Silent Firebase Anonymous Auth on load
   useEffect(() => {
@@ -196,6 +300,7 @@ export default function YakaFastApp() {
             externalReference: data.externalReference ?? docSnap.id,
             meterNumber: data.meterNumber ?? "",
             meterNickname: data.meterNickname,
+            ownerName: data.ownerName,
             powerAmount: Number(data.powerAmount ?? 0),
             serviceFee: Number(data.serviceFee ?? 0),
             totalAmount: Number(data.totalAmount ?? 0),
@@ -208,7 +313,7 @@ export default function YakaFastApp() {
             createdAt: Number(data.createdAt ?? Date.now()),
           });
         });
-        setTransactions(items);
+        setFirestoreTransactions(items);
       },
       () => undefined
     );
@@ -334,6 +439,7 @@ export default function YakaFastApp() {
       externalReference,
       meterNumber: meterDigits,
       meterNickname: matchedMeter?.nickname,
+      ownerName: verifiedOwner || undefined,
       powerAmount,
       serviceFee,
       totalAmount,
@@ -376,7 +482,7 @@ export default function YakaFastApp() {
       }
 
       setPendingTx(draftTx);
-      setPaymentMessage("Check your phone and enter your Mobile Money PIN");
+      setPaymentMessage("Enter your Mobile Money PIN on your phone");
       setIsSubmitting(false);
 
       if (db && currentUid) {
@@ -387,9 +493,16 @@ export default function YakaFastApp() {
             const d = snap.data() as YakaTransaction;
             if (d.status === "SUCCEEDED" && d.token) {
               clearActiveListeners();
+              const finished: YakaTransaction = {
+                ...draftTx,
+                ...d,
+                id: snap.id,
+                ownerName: d.ownerName || draftTx.ownerName,
+              };
+              persistLocalToken(finished);
               setPendingTx(null);
               setPaymentMessage(null);
-              setCompletedTx({ ...d, id: snap.id });
+              setCompletedTx(finished);
             } else if (d.status === "FAILED") {
               clearActiveListeners();
               setPendingTx(null);
@@ -408,7 +521,7 @@ export default function YakaFastApp() {
           setPendingTx(null);
           setPaymentMessage(null);
           setFormError(
-            "Timed out waiting for PIN confirmation. Check your Token Vault shortly."
+            "Timed out waiting for PIN confirmation. Check Saved Tokens shortly."
           );
           return;
         }
@@ -432,11 +545,11 @@ export default function YakaFastApp() {
               token: statusData.token,
               units: statusData.units ?? units,
             };
+            // Save immediately to localStorage AND Firestore
+            persistLocalToken(finished);
             if (db && currentUid) {
-              updateDoc(doc(db, "transactions", externalReference), {
-                status: "SUCCEEDED",
-                token: finished.token,
-                units: finished.units,
+              setDoc(doc(db, "transactions", externalReference), finished, {
+                merge: true,
               }).catch(() => undefined);
             }
             setPendingTx(null);
@@ -471,6 +584,8 @@ export default function YakaFastApp() {
       return;
     }
     setConfirmDeleteId(null);
+    removeLocalToken(item.id);
+    setFirestoreTransactions((prev) => prev.filter((t) => t.id !== item.id));
     if (db) {
       try {
         await deleteDoc(doc(db, "transactions", item.id));
@@ -478,7 +593,6 @@ export default function YakaFastApp() {
         // Firestore offline cache queues deletion automatically
       }
     }
-    setTransactions((prev) => prev.filter((t) => t.id !== item.id));
   };
 
   const handleSaveSmsToken = async () => {
@@ -521,10 +635,11 @@ export default function YakaFastApp() {
       createdAt: Date.now(),
     };
 
+    persistLocalToken(record);
     if (db && currentUid) {
-      await setDoc(doc(db, "transactions", id), record).catch(() => undefined);
-    } else {
-      setTransactions((prev) => [record, ...prev]);
+      await setDoc(doc(db, "transactions", id), record, { merge: true }).catch(
+        () => undefined
+      );
     }
 
     setSmsTokenInput("");
@@ -534,10 +649,24 @@ export default function YakaFastApp() {
     setShowSmsModal(false);
   };
 
-  const succeededVaultItems = useMemo(
-    () => transactions.filter((t) => t.status === "SUCCEEDED" && t.token),
-    [transactions]
-  );
+  // Merge Firestore + localStorage tokens deduplicated by id, newest first
+  const succeededVaultItems = useMemo(() => {
+    const map = new Map<string, YakaTransaction>();
+    for (const item of localSavedTokens) {
+      if (item.status === "SUCCEEDED" && item.token) {
+        map.set(item.id, item);
+      }
+    }
+    for (const item of firestoreTransactions) {
+      if (item.status === "SUCCEEDED" && item.token) {
+        const existing = map.get(item.id);
+        map.set(item.id, existing ? { ...existing, ...item } : item);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)
+    );
+  }, [firestoreTransactions, localSavedTokens]);
 
   return (
     <div className="relative min-h-dvh overflow-x-clip bg-[#070908] text-[#F4F7F5]">
@@ -570,10 +699,10 @@ export default function YakaFastApp() {
             {isOnline ? (
               <>
                 <span className="h-1.5 w-1.5 rounded-full bg-[#00D26A]" />
-                Instant UEDCL
+                Fast &amp; Safe
               </>
             ) : (
-              <>⚡ 0 MB Mode</>
+              <>⚡ No Data Mode</>
             )}
           </span>
         </header>
@@ -620,6 +749,11 @@ export default function YakaFastApp() {
                         <p className="mt-0.5 font-mono font-semibold tracking-wider text-[#F4F7F5]">
                           {completedTx.meterNumber}
                         </p>
+                        {completedTx.ownerName && (
+                          <p className="mt-0.5 text-[12px] font-medium text-[#00D26A]">
+                            {completedTx.ownerName}
+                          </p>
+                        )}
                       </div>
                       <div className="rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
                         <p className="font-medium text-[#9AA8A0]">Units</p>
@@ -661,10 +795,10 @@ export default function YakaFastApp() {
                         })}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 py-3 text-[14px] font-semibold text-[#F4F7F5] transition hover:border-[#00D26A]/50"
+                        className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 py-3 text-[14px] font-semibold text-[#F4F7F5] transition hover:border-[#00D26A]/50"
                       >
                         <Share2 className="h-4 w-4" />
-                        WhatsApp
+                        Share (WhatsApp)
                       </motion.a>
                     </div>
                   </div>
@@ -756,6 +890,34 @@ export default function YakaFastApp() {
                         placeholder="Enter 11-digit Yaka meter"
                         className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3.5 py-3 font-mono text-[16px] font-semibold tracking-wider text-[#F4F7F5] placeholder:font-sans placeholder:text-[15px] placeholder:font-normal placeholder:tracking-normal placeholder:text-[#9AA8A0]/60 outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
                       />
+
+                      {/* Verified Meter Owner Badge */}
+                      {verifyingMeter && (
+                        <div className="mt-2.5 flex items-center gap-2 text-[13px] font-medium text-[#9AA8A0]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00D26A]" />
+                          Checking meter name...
+                        </div>
+                      )}
+                      {!verifyingMeter && verifiedOwner && (
+                        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#00D26A]/30 bg-[#00D26A]/10 px-3 py-1 text-[13px] font-semibold text-[#00D26A]">
+                          <Check className="h-3.5 w-3.5" />
+                          <span>
+                            {(() => {
+                              const saved = savedMeters.find(
+                                (m) => m.number === meterDigits
+                              );
+                              return saved
+                                ? `${saved.nickname} • ${verifiedOwner}`
+                                : `Meter Owner: ${verifiedOwner}`;
+                            })()}
+                          </span>
+                        </div>
+                      )}
+                      {!verifyingMeter && verifyError && (
+                        <p className="mt-2 text-[12px] font-medium text-[#9AA8A0]">
+                          {verifyError}
+                        </p>
+                      )}
 
                       {/* Inline Quick-Save Meter Row */}
                       {showInlineSaveRow && (
@@ -935,16 +1097,11 @@ export default function YakaFastApp() {
 
                     {/* Pending PIN Prompt Status */}
                     {pendingTx && paymentMessage && (
-                      <div className="flex items-center gap-3 rounded-2xl border border-[#00D26A]/35 bg-[#00D26A]/10 px-4 py-3 text-[13px] text-[#F4F7F5] backdrop-blur-xl shadow-[0_0_24px_rgba(0,210,106,0.15)]">
+                      <div className="flex items-center gap-3 rounded-2xl border border-[#00D26A]/35 bg-[#00D26A]/10 px-4 py-3.5 text-[14px] text-[#F4F7F5] backdrop-blur-xl shadow-[0_0_24px_rgba(0,210,106,0.15)]">
                         <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#00D26A]" />
-                        <div>
-                          <p className="font-semibold text-[#00D26A]">
-                            {paymentMessage}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[12px] text-[#9AA8A0]">
-                            Ref: {pendingTx.externalReference}
-                          </p>
-                        </div>
+                        <p className="font-semibold text-[#00D26A]">
+                          {paymentMessage}
+                        </p>
                       </div>
                     )}
 
@@ -1008,10 +1165,10 @@ export default function YakaFastApp() {
                 <div className="flex items-center justify-between">
                   <div>
                     <h1 className="text-[15px] font-semibold text-[#F4F7F5]">
-                      Token Vault
+                      Saved Tokens
                     </h1>
                     <p className="text-[13px] font-medium text-[#9AA8A0]">
-                      Saved offline for instant access
+                      Always available, even offline
                     </p>
                   </div>
                   <motion.button
@@ -1067,6 +1224,11 @@ export default function YakaFastApp() {
                               ? `${item.meterNickname} · ${item.meterNumber}`
                               : `Meter ${item.meterNumber}`}
                           </p>
+                          {item.ownerName && (
+                            <p className="mt-0.5 text-[12px] font-medium text-[#00D26A]">
+                              {item.ownerName}
+                            </p>
+                          )}
                           <p className="mt-1 font-mono text-[16px] font-bold tracking-wider text-[#F4F7F5]">
                             {item.token}
                           </p>
@@ -1248,8 +1410,8 @@ export default function YakaFastApp() {
           <div className="grid grid-cols-3 gap-1">
             {[
               { id: "buy" as TabId, label: "Buy Yaka", Icon: Zap },
-              { id: "vault" as TabId, label: "Token Vault", Icon: ShieldCheck },
-              { id: "estimator" as TabId, label: "Estimator", Icon: Calculator },
+              { id: "vault" as TabId, label: "Saved Tokens", Icon: ShieldCheck },
+              { id: "estimator" as TabId, label: "Units", Icon: Calculator },
             ].map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (

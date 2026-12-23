@@ -11,6 +11,7 @@ export interface YakaTransaction {
   externalReference: string;
   meterNumber: string;
   meterNickname?: string;
+  ownerName?: string;
   powerAmount: number;
   serviceFee: number;
   totalAmount: number;
