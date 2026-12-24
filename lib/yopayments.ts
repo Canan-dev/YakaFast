@@ -16,6 +16,21 @@ export interface YoValidateResult {
   statusCode?: string;
 }
 
+export interface YoDepositResult {
+  success: boolean;
+  status: "PENDING" | "SUCCEEDED" | "FAILED";
+  transactionReference?: string;
+  error?: string;
+  statusCode?: string;
+}
+
+export interface YoStatusResult {
+  status: "PENDING" | "SUCCEEDED" | "FAILED";
+  transactionReference?: string;
+  error?: string;
+  statusCode?: string;
+}
+
 export interface YoPayUtilityResult {
   success: boolean;
   token?: string;
@@ -25,6 +40,25 @@ export interface YoPayUtilityResult {
   error?: string;
 }
 
+export interface YoCheckAndVendResult {
+  status: "PENDING" | "SUCCEEDED" | "FAILED";
+  externalReference: string;
+  transactionReference?: string;
+  utilityTransactionReference?: string;
+  token?: string;
+  units?: number;
+  meterNumber: string;
+  powerAmount: number;
+  reason?: string;
+}
+
+export function isYoDemoMode(): boolean {
+  return (
+    process.env.DEMO_MODE === "true" ||
+    process.env.SSENTEZO_DEMO_MODE === "true"
+  );
+}
+
 export function getYoConfig(): YoConfig {
   const apiUrl = (
     process.env.YO_API_URL || "https://paymentsapi1.yo.co.ug/ybs/task.php"
@@ -32,7 +66,7 @@ export function getYoConfig(): YoConfig {
   const apiUsername = (process.env.YO_API_USERNAME || "").trim();
   const apiPassword = (process.env.YO_API_PASSWORD || "").trim();
   const utilityCode = (process.env.YO_UTILITY_CODE || "UEDCL").trim();
-  const demoMode = process.env.SSENTEZO_DEMO_MODE === "true";
+  const demoMode = isYoDemoMode();
 
   const isConfigured = Boolean(apiUsername && apiPassword && !demoMode);
 
@@ -86,7 +120,9 @@ function extractFirstTag(xml: string, tagNames: string[]): string | undefined {
 
 function extract20DigitToken(text?: string): string | undefined {
   if (!text) return undefined;
-  const match = text.match(/\b(\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4})\b/);
+  const match = text.match(
+    /\b(\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4})\b/
+  );
   if (!match) return undefined;
   return formatTokenGroups(match[1]);
 }
@@ -109,7 +145,7 @@ async function sendYoXmlRequest(
   return { ok: res.ok, status: res.status, text };
 }
 
-export async function validateYakaMeter(
+export async function verifyYakaMeter(
   meterNumber: string
 ): Promise<YoValidateResult> {
   const config = getYoConfig();
@@ -125,6 +161,7 @@ export async function validateYakaMeter(
     <APIPassword>${escapeXml(config.apiPassword)}</APIPassword>
     <Method>acvalidate</Method>
     <UtilityCode>${escapeXml(config.utilityCode)}</UtilityCode>
+    <Account>${escapeXml(cleanMeter)}</Account>
     <AccountReference>${escapeXml(cleanMeter)}</AccountReference>
   </Request>
 </AutoCreate>`;
@@ -176,6 +213,205 @@ export async function validateYakaMeter(
   };
 }
 
+export const validateYakaMeter = verifyYakaMeter;
+
+export async function requestMobileMoneyPayment(params: {
+  msisdn: string;
+  amount: number;
+  externalReference: string;
+  narrative?: string;
+}): Promise<YoDepositResult> {
+  const config = getYoConfig();
+  if (!config.isConfigured) {
+    return {
+      success: false,
+      status: "FAILED",
+      error: "Yo! Payments API is not configured.",
+    };
+  }
+
+  const account = params.msisdn.replace(/\D/g, "");
+  const amount = Math.round(params.amount);
+  const narrative = params.narrative || "YakaFast electricity token payment";
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<AutoCreate>
+  <Request>
+    <APIUsername>${escapeXml(config.apiUsername)}</APIUsername>
+    <APIPassword>${escapeXml(config.apiPassword)}</APIPassword>
+    <Method>acdepositfunds</Method>
+    <NonBlocking>TRUE</NonBlocking>
+    <Amount>${escapeXml(String(amount))}</Amount>
+    <Account>${escapeXml(account)}</Account>
+    <Narrative>${escapeXml(narrative)}</Narrative>
+    <ExternalReference>${escapeXml(params.externalReference)}</ExternalReference>
+  </Request>
+</AutoCreate>`;
+
+  const res = await sendYoXmlRequest(config.apiUrl, xml);
+  if (!res.ok) {
+    console.error(
+      "[yopayments] acdepositfunds HTTP error:",
+      res.status,
+      res.text
+    );
+    return {
+      success: false,
+      status: "FAILED",
+      error: "Unable to reach Yo! Payments mobile money service.",
+    };
+  }
+
+  const status = (extractXmlTag(res.text, "Status") || "").toUpperCase();
+  const statusCode = extractXmlTag(res.text, "StatusCode");
+  const transactionStatus = (
+    extractXmlTag(res.text, "TransactionStatus") || ""
+  ).toUpperCase();
+  const transactionReference = extractFirstTag(res.text, [
+    "TransactionReference",
+    "MNOTransactionReferenceId",
+    "InternalReference",
+  ]);
+  const statusMessage = extractFirstTag(res.text, [
+    "StatusMessage",
+    "ErrorMessage",
+  ]);
+
+  const accepted = status === "OK" || statusCode === "0" || statusCode === "-22";
+  if (!accepted) {
+    return {
+      success: false,
+      status: "FAILED",
+      statusCode,
+      transactionReference,
+      error: statusMessage || "Failed to initiate Mobile Money prompt.",
+    };
+  }
+
+  if (transactionStatus === "SUCCEEDED") {
+    return {
+      success: true,
+      status: "SUCCEEDED",
+      statusCode,
+      transactionReference,
+    };
+  }
+
+  if (transactionStatus === "FAILED" || transactionStatus === "REJECTED") {
+    return {
+      success: false,
+      status: "FAILED",
+      statusCode,
+      transactionReference,
+      error: statusMessage || "Mobile Money prompt was declined.",
+    };
+  }
+
+  return {
+    success: true,
+    status: "PENDING",
+    statusCode,
+    transactionReference,
+  };
+}
+
+export async function checkYoTransactionStatus(params: {
+  externalReference: string;
+  transactionReference?: string;
+}): Promise<YoStatusResult> {
+  const config = getYoConfig();
+  if (!config.isConfigured) {
+    return {
+      status: "FAILED",
+      error: "Yo! Payments API is not configured.",
+    };
+  }
+
+  const refTags = params.transactionReference
+    ? `<TransactionReference>${escapeXml(params.transactionReference)}</TransactionReference>
+    <PrivateTransactionReference>${escapeXml(params.externalReference)}</PrivateTransactionReference>`
+    : `<PrivateTransactionReference>${escapeXml(params.externalReference)}</PrivateTransactionReference>`;
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<AutoCreate>
+  <Request>
+    <APIUsername>${escapeXml(config.apiUsername)}</APIUsername>
+    <APIPassword>${escapeXml(config.apiPassword)}</APIPassword>
+    <Method>actransactioncheckstatus</Method>
+    ${refTags}
+  </Request>
+</AutoCreate>`;
+
+  const res = await sendYoXmlRequest(config.apiUrl, xml);
+  if (!res.ok) {
+    console.error(
+      "[yopayments] actransactioncheckstatus HTTP error:",
+      res.status,
+      res.text
+    );
+    return {
+      status: "PENDING",
+      error: "Still waiting for payment confirmation.",
+    };
+  }
+
+  const status = (extractXmlTag(res.text, "Status") || "").toUpperCase();
+  const statusCode = extractXmlTag(res.text, "StatusCode");
+  const transactionStatus = (
+    extractXmlTag(res.text, "TransactionStatus") || ""
+  ).toUpperCase();
+  const transactionReference = extractFirstTag(res.text, [
+    "TransactionReference",
+    "MNOTransactionReferenceId",
+    "InternalReference",
+  ]);
+  const statusMessage = extractFirstTag(res.text, [
+    "StatusMessage",
+    "ErrorMessage",
+  ]);
+
+  if (
+    transactionStatus === "SUCCEEDED" ||
+    transactionStatus === "SUCCESS" ||
+    transactionStatus === "COMPLETED"
+  ) {
+    return {
+      status: "SUCCEEDED",
+      statusCode,
+      transactionReference,
+    };
+  }
+
+  if (
+    transactionStatus === "FAILED" ||
+    transactionStatus === "CANCELLED" ||
+    transactionStatus === "REJECTED" ||
+    transactionStatus === "EXPIRED"
+  ) {
+    return {
+      status: "FAILED",
+      statusCode,
+      transactionReference,
+      error: statusMessage || "Transaction was not completed.",
+    };
+  }
+
+  if (status === "ERROR" && statusCode && statusCode !== "-22") {
+    return {
+      status: "PENDING",
+      statusCode,
+      transactionReference,
+      error: statusMessage || "Still waiting for confirmation.",
+    };
+  }
+
+  return {
+    status: "PENDING",
+    statusCode,
+    transactionReference,
+  };
+}
+
 export async function payYakaUtility(params: {
   meterNumber: string;
   amount: number;
@@ -199,6 +435,7 @@ export async function payYakaUtility(params: {
     <APIPassword>${escapeXml(config.apiPassword)}</APIPassword>
     <Method>acpayutility</Method>
     <UtilityCode>${escapeXml(config.utilityCode)}</UtilityCode>
+    <Account>${escapeXml(cleanMeter)}</Account>
     <AccountReference>${escapeXml(cleanMeter)}</AccountReference>
     <Amount>${escapeXml(String(amount))}</Amount>
     <Currency>UGX</Currency>
@@ -284,5 +521,70 @@ export async function payYakaUtility(params: {
     units,
     transactionReference,
     transactionStatus: transactionStatus || "SUCCEEDED",
+  };
+}
+
+export async function checkPaymentAndVendYaka(params: {
+  externalReference: string;
+  transactionReference?: string;
+  meterNumber: string;
+  powerAmount: number;
+}): Promise<YoCheckAndVendResult> {
+  const statusResult = await checkYoTransactionStatus({
+    externalReference: params.externalReference,
+    transactionReference: params.transactionReference,
+  });
+
+  if (statusResult.status === "FAILED") {
+    return {
+      status: "FAILED",
+      externalReference: params.externalReference,
+      transactionReference: statusResult.transactionReference,
+      meterNumber: params.meterNumber,
+      powerAmount: params.powerAmount,
+      reason: statusResult.error || "Transaction was not completed.",
+    };
+  }
+
+  if (statusResult.status !== "SUCCEEDED") {
+    return {
+      status: "PENDING",
+      externalReference: params.externalReference,
+      transactionReference: statusResult.transactionReference,
+      meterNumber: params.meterNumber,
+      powerAmount: params.powerAmount,
+      reason: statusResult.error,
+    };
+  }
+
+  const vendResult = await payYakaUtility({
+    meterNumber: params.meterNumber,
+    amount: params.powerAmount,
+    externalReference: params.externalReference,
+  });
+
+  if (!vendResult.success || !vendResult.token) {
+    return {
+      status: "FAILED",
+      externalReference: params.externalReference,
+      transactionReference: statusResult.transactionReference,
+      utilityTransactionReference: vendResult.transactionReference,
+      meterNumber: params.meterNumber,
+      powerAmount: params.powerAmount,
+      reason:
+        vendResult.error ||
+        "Payment succeeded, but electricity token generation failed.",
+    };
+  }
+
+  return {
+    status: "SUCCEEDED",
+    externalReference: params.externalReference,
+    transactionReference: statusResult.transactionReference,
+    utilityTransactionReference: vendResult.transactionReference,
+    token: vendResult.token,
+    units: vendResult.units,
+    meterNumber: params.meterNumber,
+    powerAmount: params.powerAmount,
   };
 }

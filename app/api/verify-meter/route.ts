@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidMeterNumber } from "@/lib/yaka";
-import { getYoConfig, validateYakaMeter } from "@/lib/yopayments";
+import { getYoConfig, verifyYakaMeter } from "@/lib/yopayments";
 
 async function lookupMeterOwner(
   meterNumber: string
@@ -12,11 +12,11 @@ async function lookupMeterOwner(
 }> {
   const { isConfigured } = getYoConfig();
   if (isConfigured) {
-    const result = await validateYakaMeter(meterNumber);
+    const result = await verifyYakaMeter(meterNumber);
     return { ...result, demoMode: false };
   }
 
-  // DEMO_MODE fallback when SSENTEZO_DEMO_MODE === "true" or Yo! credentials are unset
+  // DEMO_MODE fallback when DEMO_MODE === "true" or Yo! credentials are unset
   await new Promise((resolve) => setTimeout(resolve, 400));
 
   return {

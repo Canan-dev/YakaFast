@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSsentezoConfig } from "@/lib/ssentezo";
 import { generateYakaToken } from "@/lib/yaka";
-import { getYoConfig, payYakaUtility } from "@/lib/yopayments";
+import {
+  checkPaymentAndVendYaka,
+  getYoConfig,
+  isYoDemoMode,
+  payYakaUtility,
+} from "@/lib/yopayments";
 
 function extractStatus(payload: Record<string, unknown>): string {
   const data = (payload.data as Record<string, unknown> | undefined) ?? {};
@@ -18,6 +23,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const externalReference = String(body.externalReference ?? "").trim();
+    const transactionReference =
+      String(body.transactionReference ?? "").trim() || undefined;
     const meterNumber = String(body.meterNumber ?? "").replace(/\D/g, "");
     const powerAmount = Math.round(Number(body.powerAmount ?? 0));
 
@@ -28,11 +35,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // DEMO_MODE fallback: simulate a ~3-second Mobile Money PIN approval
-    if (
-      !process.env.SSENTEZO_API_USER ||
-      process.env.SSENTEZO_DEMO_MODE === "true"
-    ) {
+    const demoFallback = () => {
       const refParts = externalReference.split("-");
       const startedAt =
         refParts.length >= 2 ? parseInt(refParts[1], 36) : NaN;
@@ -58,6 +61,59 @@ export async function POST(req: NextRequest) {
         meterNumber: issued.meterNumber,
         powerAmount: issued.powerAmount,
       });
+    };
+
+    // Keep DEMO_MODE active whenever DEMO_MODE === "true" (or SSENTEZO_DEMO_MODE === "true")
+    if (isYoDemoMode()) {
+      return demoFallback();
+    }
+
+    // Prefer Yo! Payments XML API for status check + Yaka token vending when configured
+    const yoConfig = getYoConfig();
+    if (yoConfig.isConfigured) {
+      const result = await checkPaymentAndVendYaka({
+        externalReference,
+        transactionReference,
+        meterNumber,
+        powerAmount,
+      });
+
+      if (result.status === "SUCCEEDED") {
+        return NextResponse.json({
+          status: "SUCCEEDED",
+          demoMode: false,
+          externalReference,
+          token: result.token,
+          units: result.units,
+          meterNumber: result.meterNumber,
+          powerAmount: result.powerAmount,
+          transactionReference: result.transactionReference,
+          utilityTransactionReference: result.utilityTransactionReference,
+        });
+      }
+
+      if (result.status === "FAILED") {
+        return NextResponse.json({
+          status: "FAILED",
+          demoMode: false,
+          externalReference,
+          transactionReference: result.transactionReference,
+          reason: result.reason || "Transaction was not completed.",
+        });
+      }
+
+      return NextResponse.json({
+        status: "PENDING",
+        demoMode: false,
+        externalReference,
+        transactionReference: result.transactionReference,
+        message: result.reason,
+      });
+    }
+
+    // DEMO_MODE fallback when neither Yo! nor Ssentezo credentials are configured
+    if (!process.env.SSENTEZO_API_USER) {
+      return demoFallback();
     }
 
     const { baseUrl, isConfigured, authHeader } = getSsentezoConfig();
