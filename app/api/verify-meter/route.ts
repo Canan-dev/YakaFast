@@ -1,15 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidMeterNumber } from "@/lib/yaka";
+import { getYoConfig, validateYakaMeter } from "@/lib/yopayments";
 
 async function lookupMeterOwner(
   meterNumber: string
-): Promise<{ valid: boolean; ownerName?: string; error?: string }> {
-  // TODO: Plug in live Yaka meter validation API here (e.g., FanitePay /yaka/verify or Yo! Payments acvalidate).
+): Promise<{
+  valid: boolean;
+  ownerName?: string;
+  error?: string;
+  demoMode?: boolean;
+}> {
+  const { isConfigured } = getYoConfig();
+  if (isConfigured) {
+    const result = await validateYakaMeter(meterNumber);
+    return { ...result, demoMode: false };
+  }
+
+  // DEMO_MODE fallback when SSENTEZO_DEMO_MODE === "true" or Yo! credentials are unset
   await new Promise((resolve) => setTimeout(resolve, 400));
 
   return {
     valid: true,
     ownerName: "TAMALE CANAN",
+    demoMode: true,
   };
 }
 
@@ -38,6 +51,7 @@ export async function POST(req: NextRequest) {
       valid: true,
       ownerName: result.ownerName,
       meterNumber,
+      demoMode: Boolean(result.demoMode),
     });
   } catch (error) {
     console.error("[api/verify-meter] error:", error);

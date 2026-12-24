@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSsentezoConfig } from "@/lib/ssentezo";
 import { generateYakaToken } from "@/lib/yaka";
+import { getYoConfig, payYakaUtility } from "@/lib/yopayments";
 
 function extractStatus(payload: Record<string, unknown>): string {
   const data = (payload.data as Record<string, unknown> | undefined) ?? {};
@@ -105,9 +106,44 @@ export async function POST(req: NextRequest) {
       rawStatus === "SUCCESS" ||
       rawStatus === "COMPLETED"
     ) {
+      const yoConfig = getYoConfig();
+      if (yoConfig.isConfigured) {
+        const yoResult = await payYakaUtility({
+          meterNumber,
+          amount: powerAmount,
+          externalReference,
+        });
+
+        if (!yoResult.success || !yoResult.token) {
+          console.error(
+            "[api/status] Yo! Payments acpayutility failed:",
+            yoResult.error
+          );
+          return NextResponse.json({
+            status: "FAILED",
+            externalReference,
+            reason:
+              yoResult.error ||
+              "Payment succeeded, but electricity token generation failed.",
+          });
+        }
+
+        return NextResponse.json({
+          status: "SUCCEEDED",
+          demoMode: false,
+          externalReference,
+          token: yoResult.token,
+          units: yoResult.units,
+          meterNumber,
+          powerAmount,
+          transactionReference: yoResult.transactionReference,
+        });
+      }
+
       const issued = generateYakaToken(meterNumber, powerAmount);
       return NextResponse.json({
         status: "SUCCEEDED",
+        demoMode: true,
         externalReference,
         token: issued.token,
         units: issued.units,
