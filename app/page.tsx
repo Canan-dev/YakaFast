@@ -726,7 +726,10 @@ export default function YakaFastApp() {
             <img
               src="/logo-icon.png"
               alt="YakaFast"
-              className="h-9 w-9 rounded-full object-cover shadow-[0_0_16px_rgba(0,210,106,0.28)]"
+              width={36}
+              height={36}
+              style={{ width: 36, height: 36 }}
+              className="w-9 h-9 object-cover rounded-full shadow-[0_0_16px_rgba(0,210,106,0.28)]"
             />
             <div className="leading-tight">
               <div className="text-[18px] font-bold tracking-tight text-[#F4F7F5]">

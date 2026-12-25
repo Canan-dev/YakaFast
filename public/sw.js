@@ -1,4 +1,4 @@
-const CACHE_NAME = "yakafast-v7";
+const CACHE_NAME = "yakafast-v8";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -40,10 +40,14 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
-  // Network-first for HTML navigations to avoid stale HTML hydration mismatches
-  if (request.mode === "navigate") {
+  const isHtmlRequest =
+    request.mode === "navigate" ||
+    (request.headers.get("accept") || "").includes("text/html");
+
+  // Network-First for HTML / navigation requests so new deployments never load stale CSS chunks
+  if (isHtmlRequest) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-store" })
         .then((response) => {
           if (response && response.ok && response.type === "basic") {
             const copy = response.clone();
@@ -79,12 +83,7 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => {
-          if (request.mode === "navigate") {
-            return caches.match("/");
-          }
-          return new Response("Offline", { status: 503 });
-        });
+        .catch(() => new Response("Offline", { status: 503 }));
     })
   );
 });
