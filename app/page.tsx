@@ -31,6 +31,8 @@ import { db, ensureAnonymousAuth, isFirebaseConfigured } from "@/lib/firebase";
 import {
   buildAirtelUssdHref,
   buildMtnUssdHref,
+  buildPaymentShareText,
+  buildPaymentWhatsAppUrl,
   buildWhatsAppShareUrl,
   estimateUnits,
   formatUGX,
@@ -550,30 +552,61 @@ export default function YakaFastApp() {
     try {
       const clipText = await navigator.clipboard.readText();
       const parsed = parseYakaSms(clipText);
-      if (parsed) {
-        const result = await saveParsedSms(parsed, "SMS");
-        showTemporaryVaultBanner(
-          result === "saved"
-            ? `Saved token ${parsed.token.slice(0, 9)}... from clipboard`
-            : "This token is already in your Saved Tokens"
-        );
+      // ONLY auto-fill the textarea if clipboard actually matches a 20-digit Yaka token
+      setRawSmsInput(parsed ? clipText.trim() : "");
+    } catch {
+      // Clipboard permission blocked — open clean empty box
+      setRawSmsInput("");
+    }
+    setShowPasteModal(true);
+  };
+
+  const handlePasteInsideModal = async () => {
+    setSmsError(null);
+    if (!navigator.clipboard?.readText) {
+      setSmsError("Long-press inside the box to paste your Yaka SMS.");
+      return;
+    }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText?.trim()) {
+        setSmsError("Your clipboard is empty. Copy your Yaka SMS first.");
         return;
       }
-
-      // Clipboard readable, but no valid 20-digit token found — open modal pre-filled
-      setRawSmsInput(clipText || "");
-      setSmsError(
-        clipText?.trim()
-          ? "No 20-digit Yaka token found in clipboard. Paste your full SMS below."
-          : "Paste your Yaka SMS below to extract the token automatically."
-      );
-      setShowPasteModal(true);
+      setRawSmsInput(clipText.trim());
     } catch {
-      // Clipboard permission blocked — open clean manual paste box
-      setRawSmsInput("");
-      setSmsError(null);
-      setShowPasteModal(true);
+      setSmsError("Clipboard access blocked. Long-press the box to paste.");
     }
+  };
+
+  const handleSharePaymentLink = async () => {
+    const shareParams = {
+      meterNumber: meterDigits,
+      label: activeSavedMeter?.nickname,
+      amount: powerAmount,
+      units,
+      appUrl:
+        typeof window !== "undefined" ? window.location.origin : undefined,
+    };
+    const shareText = buildPaymentShareText(shareParams);
+
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({
+          title: "Yaka Electricity Payment",
+          text: shareText,
+        });
+        return;
+      } catch (err) {
+        if ((err as DOMException)?.name === "AbortError") return;
+      }
+    }
+
+    window.open(
+      buildPaymentWhatsAppUrl(shareParams),
+      "_blank",
+      "noopener,noreferrer"
+    );
   };
 
   const handleSaveManualSms = async () => {
@@ -1023,6 +1056,16 @@ export default function YakaFastApp() {
                           </span>
                           <ArrowRight className="h-4 w-4 text-[#FF5E57]" />
                         </motion.a>
+
+                        <motion.button
+                          whileTap={FAST_TAP}
+                          type="button"
+                          onClick={handleSharePaymentLink}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/70 px-3 py-2.5 text-[12px] font-medium text-[#9AA8A0] transition hover:border-[#00D26A]/35 hover:text-[#F4F7F5]"
+                        >
+                          <Share2 className="h-3.5 w-3.5 text-[#00D26A]" />
+                          Paying from another phone? Share payment link
+                        </motion.button>
                       </div>
 
                       <div className="mt-3.5 space-y-1 border-t border-white/[0.08] pt-3 text-[12px] font-medium text-[#9AA8A0]">
@@ -1377,16 +1420,26 @@ export default function YakaFastApp() {
                   20-digit token, meter number, amount, and units.
                 </p>
 
-                <textarea
-                  rows={4}
-                  value={rawSmsInput}
-                  onChange={(e) => {
-                    setRawSmsInput(e.target.value);
-                    setSmsError(null);
-                  }}
-                  placeholder="e.g. Token: 1234-5678-9012-3456-7890 Meter: 04212345678 Units: 12.4 kWh UGX 10,000"
-                  className="w-full resize-none rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 p-3 text-[13px] font-medium text-[#F4F7F5] placeholder:text-[#9AA8A0]/55 outline-none transition focus:border-[#00D26A]"
-                />
+                <div className="relative">
+                  <textarea
+                    rows={5}
+                    value={rawSmsInput}
+                    onChange={(e) => {
+                      setRawSmsInput(e.target.value);
+                      setSmsError(null);
+                    }}
+                    placeholder="Paste your MTN or Airtel Yaka SMS here..."
+                    className="scrollbar-none w-full resize-none rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 p-4 pb-12 text-[14px] font-normal leading-relaxed text-[#F4F7F5] placeholder:text-[#9AA8A0]/55 outline-none transition focus:border-[#00D26A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasteInsideModal}
+                    className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#111613]/90 px-2.5 py-1.5 text-[11px] font-semibold text-[#B8D6C6] backdrop-blur-md transition hover:border-[#00D26A]/45 hover:text-[#00D26A]"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    Paste from Clipboard
+                  </button>
+                </div>
 
                 {/* Live Regex Extraction Preview */}
                 {parsedModalSms && (
@@ -1423,7 +1476,7 @@ export default function YakaFastApp() {
                   onClick={handleSaveManualSms}
                   className="mt-3.5 w-full rounded-xl bg-[#00D26A] py-2.5 text-[14px] font-bold text-[#050A07] shadow-[0_6px_18px_rgba(0,210,106,0.25)] transition hover:bg-[#00B85C]"
                 >
-                  Save to Vault
+                  Save Token
                 </motion.button>
               </motion.div>
             </motion.div>

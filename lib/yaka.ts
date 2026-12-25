@@ -178,3 +178,46 @@ export function buildAirtelUssdHref(
   const cleanAmount = Math.max(0, Math.round(amount));
   return `tel:*185*4*1*${cleanMeter}*${cleanAmount}%23`;
 }
+
+export function buildPaymentShareText(params: {
+  meterNumber: string;
+  label?: string;
+  amount: number;
+  units?: number;
+  appUrl?: string;
+}): string {
+  const cleanMeter = params.meterNumber.replace(/\D/g, "").slice(0, 11);
+  const cleanAmount = Math.max(0, Math.round(params.amount));
+  const meterLine = params.label
+    ? `Meter: ${params.label} (${cleanMeter})`
+    : `Meter: ${cleanMeter}`;
+
+  const lines = [
+    `*Yaka Electricity Payment Request*`,
+    meterLine,
+    `Amount: ${formatUGX(cleanAmount)}${
+      params.units ? ` (~${params.units} kWh)` : ""
+    }`,
+    ``,
+    `Dial on your phone to pay directly:`,
+    `• MTN MoMo: *165*4*1*${cleanMeter}*${cleanAmount}#`,
+    `• Airtel Money: *185*4*1*${cleanMeter}*${cleanAmount}#`,
+    ``,
+    `Confirm the UEDCL meter owner name before entering your PIN.`,
+    params.appUrl ? `Or open YakaFast: ${params.appUrl}` : "",
+  ].filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== ""));
+
+  return lines.join("\n").trim();
+}
+
+export function buildPaymentWhatsAppUrl(params: {
+  meterNumber: string;
+  label?: string;
+  amount: number;
+  units?: number;
+  appUrl?: string;
+}): string {
+  return `https://wa.me/?text=${encodeURIComponent(
+    buildPaymentShareText(params)
+  )}`;
+}
