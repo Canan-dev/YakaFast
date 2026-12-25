@@ -1,11 +1,11 @@
-const CACHE_NAME = "yakafast-v6";
+const CACHE_NAME = "yakafast-v7";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
   "/logo-icon.png",
-  "/logo.png",
   "/icon-192.png",
   "/icon-512.png",
+  "/apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (event) => {
