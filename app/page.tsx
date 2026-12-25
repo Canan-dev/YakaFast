@@ -988,10 +988,12 @@ export default function YakaFastApp() {
 
                       <div className="mt-3.5 space-y-1 border-t border-white/[0.08] pt-3 text-[12px] font-medium text-[#9AA8A0]">
                         <p>
-                          1. Tap your network to confirm directly with your PIN
+                          1. MTN / Airtel will show the official UEDCL meter
+                          owner&apos;s name before you enter your PIN.
                         </p>
                         <p>
-                          2. Save your 20-digit SMS token in Saved Tokens.
+                          2. After paying, copy or share your confirmation SMS
+                          to auto-save the 20-digit token in Saved Tokens.
                         </p>
                       </div>
                     </motion.section>
