@@ -16,6 +16,7 @@ import {
   ClipboardPaste,
   Smartphone,
   Sparkles,
+  ChevronDown,
 } from "lucide-react";
 import {
   collection,
@@ -101,6 +102,8 @@ export default function YakaFastApp() {
   const [meterNickname, setMeterNickname] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [showCheckoutCard, setShowCheckoutCard] = useState(false);
+  const [showOtherPhone, setShowOtherPhone] = useState(false);
+  const [otherPhoneInput, setOtherPhoneInput] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Token Vault state
@@ -579,22 +582,48 @@ export default function YakaFastApp() {
     }
   };
 
-  const handleSharePaymentLink = async () => {
-    const shareParams = {
-      meterNumber: meterDigits,
-      label: activeSavedMeter?.nickname,
-      amount: powerAmount,
-      units,
-      appUrl:
-        typeof window !== "undefined" ? window.location.origin : undefined,
-    };
-    const shareText = buildPaymentShareText(shareParams);
+  const buildOtherPhoneInstructions = useCallback(() => {
+    const meterLabel = activeSavedMeter?.nickname
+      ? `${activeSavedMeter.nickname} (${meterDigits})`
+      : meterDigits;
+    return [
+      "Yaka Payment Request",
+      `Meter: ${meterLabel}`,
+      `Amount: ${formatUGX(powerAmount)}`,
+      "",
+      "MTN MoMo: Dial *165*4*1#",
+      "Airtel Money: Dial *185*4*1#",
+      "",
+      "1. Select 1) UEDCL Light",
+      `2. Enter meter ${meterDigits} & amount ${powerAmount}`,
+      "3. Verify the official UEDCL owner name & enter your PIN",
+    ].join("\n");
+  }, [activeSavedMeter?.nickname, meterDigits, powerAmount]);
 
-    if (typeof navigator !== "undefined" && navigator.share) {
+  const formatUgWhatsAppPhone = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (!digits) return "";
+    if (digits.startsWith("0") && digits.length === 10) {
+      return `256${digits.slice(1)}`;
+    }
+    if (digits.startsWith("7") && digits.length === 9) {
+      return `256${digits}`;
+    }
+    return digits;
+  };
+
+  const handleSendOtherPhoneWhatsApp = async () => {
+    const text = buildOtherPhoneInstructions();
+    const formattedPhone = formatUgWhatsAppPhone(otherPhoneInput);
+    const waUrl = formattedPhone
+      ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+
+    if (!formattedPhone && typeof navigator !== "undefined" && navigator.share) {
       try {
         await navigator.share({
           title: "Yaka Electricity Payment",
-          text: shareText,
+          text,
         });
         return;
       } catch (err) {
@@ -602,11 +631,11 @@ export default function YakaFastApp() {
       }
     }
 
-    window.open(
-      buildPaymentWhatsAppUrl(shareParams),
-      "_blank",
-      "noopener,noreferrer"
-    );
+    window.open(waUrl, "_blank", "noopener,noreferrer");
+  };
+
+  const handleCopyOtherPhoneSms = async () => {
+    await copyText(buildOtherPhoneInstructions(), "other-phone-sms");
   };
 
   const handleSaveManualSms = async () => {
@@ -1035,7 +1064,8 @@ export default function YakaFastApp() {
                       <div className="space-y-2.5">
                         <motion.a
                           whileTap={FAST_TAP}
-                          href={buildMtnUssdHref(meterDigits, powerAmount)}
+                          href="tel:*165*4*1%23"
+                          onClick={() => copyText(meterDigits, "meter-copy")}
                           className="flex w-full items-center justify-between rounded-xl border border-[#FFCC00]/45 bg-[#FFCC00]/10 px-4 py-3.5 text-[15px] font-bold text-[#F4F7F5] shadow-[0_6px_18px_rgba(255,204,0,0.08)] transition hover:border-[#FFCC00]/75 hover:bg-[#FFCC00]/15"
                         >
                           <span className="flex items-center gap-3">
@@ -1049,7 +1079,8 @@ export default function YakaFastApp() {
 
                         <motion.a
                           whileTap={FAST_TAP}
-                          href={buildAirtelUssdHref(meterDigits, powerAmount)}
+                          href="tel:*185*4*1%23"
+                          onClick={() => copyText(meterDigits, "meter-copy")}
                           className="flex w-full items-center justify-between rounded-xl border border-[#FF3B30]/45 bg-[#FF3B30]/10 px-4 py-3.5 text-[15px] font-bold text-[#F4F7F5] shadow-[0_6px_18px_rgba(255,59,48,0.08)] transition hover:border-[#FF3B30]/75 hover:bg-[#FF3B30]/15"
                         >
                           <span className="flex items-center gap-3">
@@ -1061,25 +1092,104 @@ export default function YakaFastApp() {
                           <ArrowRight className="h-4 w-4 text-[#FF5E57]" />
                         </motion.a>
 
-                        <motion.button
-                          whileTap={FAST_TAP}
-                          type="button"
-                          onClick={handleSharePaymentLink}
-                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/70 px-3 py-2.5 text-[12px] font-medium text-[#9AA8A0] transition hover:border-[#00D26A]/35 hover:text-[#F4F7F5]"
-                        >
-                          <Share2 className="h-3.5 w-3.5 text-[#00D26A]" />
-                          Paying from another phone? Share payment link
-                        </motion.button>
+                        {/* Expandable Money on Another Phone toggle */}
+                        <div className="pt-0.5">
+                          <motion.button
+                            whileTap={FAST_TAP}
+                            type="button"
+                            onClick={() => setShowOtherPhone((v) => !v)}
+                            className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-[#0B0E0C]/70 px-3.5 py-2.5 text-[12px] font-semibold text-[#B8D6C6] transition hover:border-[#00D26A]/35 hover:text-[#F4F7F5]"
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <Share2 className="h-3.5 w-3.5 text-[#00D26A]" />
+                              Money is on another phone?
+                            </span>
+                            <ChevronDown
+                              className={`h-4 w-4 text-[#9AA8A0] transition-transform ${
+                                showOtherPhone ? "rotate-180" : ""
+                              }`}
+                            />
+                          </motion.button>
+
+                          <AnimatePresence>
+                            {showOtherPhone && (
+                              <motion.div
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: "auto" }}
+                                exit={{ opacity: 0, height: 0 }}
+                                transition={{ duration: 0.16, ease: "easeOut" }}
+                                className="overflow-hidden"
+                              >
+                                <div className="mt-2.5 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
+                                  <div>
+                                    <label
+                                      htmlFor="other-phone-input"
+                                      className="mb-1 block text-[11px] font-medium text-[#9AA8A0]"
+                                    >
+                                      Recipient phone number (optional)
+                                    </label>
+                                    <input
+                                      id="other-phone-input"
+                                      type="tel"
+                                      inputMode="tel"
+                                      value={otherPhoneInput}
+                                      onChange={(e) =>
+                                        setOtherPhoneInput(e.target.value)
+                                      }
+                                      placeholder="077... / 075..."
+                                      className="w-full rounded-lg border border-white/[0.08] bg-[#111613]/85 px-3 py-2 font-mono text-[13px] font-medium text-[#F4F7F5] placeholder:font-sans placeholder:text-[#9AA8A0]/55 outline-none focus:border-[#00D26A]"
+                                    />
+                                  </div>
+
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <motion.button
+                                      whileTap={FAST_TAP}
+                                      type="button"
+                                      onClick={handleSendOtherPhoneWhatsApp}
+                                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#00D26A] px-3 py-2.5 text-[12px] font-bold text-[#050A07] transition hover:bg-[#00B85C]"
+                                    >
+                                      <Share2 className="h-3.5 w-3.5 shrink-0" />
+                                      Send Payment Instructions via WhatsApp
+                                    </motion.button>
+
+                                    <motion.button
+                                      whileTap={FAST_TAP}
+                                      type="button"
+                                      onClick={handleCopyOtherPhoneSms}
+                                      className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#111613]/90 px-3 py-2.5 text-[12px] font-semibold text-[#F4F7F5] transition hover:border-[#00D26A]/50"
+                                    >
+                                      {copiedId === "other-phone-sms" ? (
+                                        <>
+                                          <Check className="h-3.5 w-3.5 shrink-0 text-[#00D26A]" />
+                                          Copied for SMS!
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="h-3.5 w-3.5 shrink-0 text-[#00D26A]" />
+                                          Copy Instructions for SMS
+                                        </>
+                                      )}
+                                    </motion.button>
+                                  </div>
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
                       </div>
 
                       <div className="mt-3.5 space-y-1 border-t border-white/[0.08] pt-3 text-[12px] font-medium text-[#9AA8A0]">
+                        <p>1. Select 1) UEDCL Light</p>
                         <p>
-                          1. MTN / Airtel will show the official UEDCL meter
-                          owner&apos;s name before you enter your PIN.
+                          2. Paste your copied meter (
+                          <span className="font-mono text-[#F4F7F5]">
+                            {meterDigits}
+                          </span>
+                          ) &amp; enter {formatUGX(powerAmount)}
                         </p>
                         <p>
-                          2. After paying, copy or share your confirmation SMS
-                          to auto-save the 20-digit token in Saved Tokens.
+                          3. Verify the official UEDCL owner name &amp; enter
+                          your PIN
                         </p>
                       </div>
                     </motion.section>
