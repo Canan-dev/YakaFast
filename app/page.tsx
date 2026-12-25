@@ -677,7 +677,7 @@ export default function YakaFastApp() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -24 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
-            className="fixed left-1/2 top-3 z-50 w-[94%] max-w-md -translate-x-1/2 rounded-2xl border border-[#00D26A]/45 bg-[#0B140F]/95 px-3.5 py-2.5 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.65),0_0_24px_rgba(0,210,106,0.2)]"
+            className="fixed left-1/2 top-3 z-50 w-[94%] max-w-2xl -translate-x-1/2 rounded-2xl border border-[#00D26A]/45 bg-[#0B140F]/95 px-3.5 py-2.5 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.65),0_0_24px_rgba(0,210,106,0.2)]"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
@@ -719,7 +719,7 @@ export default function YakaFastApp() {
         )}
       </AnimatePresence>
 
-      <div className="relative mx-auto flex min-h-[100dvh] w-full max-w-2xl flex-col justify-between px-4 pb-24 sm:px-6">
+      <div className="relative mx-auto flex min-h-[100dvh] w-full max-w-4xl flex-col justify-between px-4 pb-24 sm:px-6">
         {/* Sticky Liquid Glass Header */}
         <header className="sticky top-0 z-30 -mx-4 flex items-center justify-between border-b border-white/[0.08] bg-[#0B0E0C]/80 px-4 py-3 backdrop-blur-2xl shadow-[inset_0_-1px_0_0_rgba(255,255,255,0.04)] sm:-mx-6 sm:px-6">
           <div className="flex items-center gap-2.5">
@@ -770,15 +770,16 @@ export default function YakaFastApp() {
         </header>
 
         {/* Main Content Area with Fast 150ms GPU Transitions */}
-        <main className="flex-1 pb-4 pt-4">
+        <main className="flex flex-1 flex-col pb-4 pt-4">
           <AnimatePresence mode="wait">
             {/* ==================== TAB 1: BUY YAKA ==================== */}
             {activeTab === "buy" && (
               <motion.div
                 key="tab-buy"
                 {...FAST_TAB_TRANSITION}
-                className="space-y-4"
+                className="flex flex-1 flex-col justify-between gap-4"
               >
+                <div className="space-y-4">
                 {/* Meter Details Card */}
                 <section className={`${GLASS_CARD} p-4`}>
                   <div className="mb-2.5 flex items-center justify-between">
@@ -998,82 +999,6 @@ export default function YakaFastApp() {
                   Buy Token
                 </motion.button>
 
-                {/* 2-Column Liquid Glass Quick-Info Row */}
-                <div className="grid grid-cols-2 gap-3">
-                  {/* Left Card: Last Saved Token */}
-                  <div className={`${GLASS_CARD} flex flex-col justify-between p-3.5`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[#F4F7F5]">
-                        Last Saved Token
-                      </span>
-                      {succeededVaultItems[0] ? (
-                        <motion.button
-                          whileTap={FAST_TAP}
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              succeededVaultItems[0].token,
-                              `quick-${succeededVaultItems[0].id}`
-                            )
-                          }
-                          aria-label="Copy last saved token"
-                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0E0C]/80 text-[#00D26A] transition hover:border-[#00D26A]/50 hover:bg-[#00D26A]/10"
-                        >
-                          {copiedId === `quick-${succeededVaultItems[0].id}` ? (
-                            <Check className="h-3.5 w-3.5" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </motion.button>
-                      ) : null}
-                    </div>
-
-                    {succeededVaultItems[0] ? (
-                      <div className="mt-2 min-w-0">
-                        <p className="truncate font-mono text-[13px] font-bold tracking-wide text-[#00D26A]">
-                          {succeededVaultItems[0].token}
-                        </p>
-                        <p className="mt-0.5 truncate text-[11px] font-medium text-[#9AA8A0]">
-                          {succeededVaultItems[0].meterNickname ||
-                            (succeededVaultItems[0].meterNumber
-                              ? `Meter · ${succeededVaultItems[0].meterNumber.slice(-4)}`
-                              : "Saved offline")}
-                          {succeededVaultItems[0].units
-                            ? ` • ~${succeededVaultItems[0].units} kWh`
-                            : ""}
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="mt-2">
-                        <p className="text-[12px] font-medium text-[#9AA8A0]">
-                          No saved tokens yet
-                        </p>
-                        <button
-                          type="button"
-                          onClick={handlePasteYakaSmsClick}
-                          className="mt-1 inline-flex items-center gap-1 text-[12px] font-semibold text-[#00D26A] transition hover:underline"
-                        >
-                          <ClipboardPaste className="h-3.5 w-3.5" />
-                          + Paste SMS
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right Card: 0 MB Offline Ready */}
-                  <div className={`${GLASS_CARD} flex flex-col justify-between p-3.5`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[#F4F7F5]">
-                        0 MB Offline Ready
-                      </span>
-                      <ShieldCheck className="h-4 w-4 shrink-0 text-[#00D26A]" />
-                    </div>
-                    <p className="mt-2 text-[12px] font-medium leading-snug text-[#9AA8A0]">
-                      Works offline via MTN &amp; Airtel USSD • Zero gateway fees
-                    </p>
-                  </div>
-                </div>
-
                 {/* Choose Mobile Money Direct Checkout Card */}
                 <AnimatePresence>
                   {showCheckoutCard && isValidMeterNumber(meterDigits) && (
@@ -1160,6 +1085,82 @@ export default function YakaFastApp() {
                     </motion.section>
                   )}
                 </AnimatePresence>
+                </div>
+
+                {/* 2-Column Liquid Glass Quick-Action Strip */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Card 1: Last Saved Token */}
+                  <div className={`${GLASS_CARD} flex flex-col justify-between p-4`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-[#F4F7F5]">
+                        Last Saved Token
+                      </span>
+                      {succeededVaultItems[0] ? (
+                        <motion.button
+                          whileTap={FAST_TAP}
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              succeededVaultItems[0].token,
+                              `quick-${succeededVaultItems[0].id}`
+                            )
+                          }
+                          aria-label="Copy last saved token"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0E0C]/80 text-[#00D26A] transition hover:border-[#00D26A]/50 hover:bg-[#00D26A]/10"
+                        >
+                          {copiedId === `quick-${succeededVaultItems[0].id}` ? (
+                            <Check className="h-4 w-4" />
+                          ) : (
+                            <Copy className="h-4 w-4" />
+                          )}
+                        </motion.button>
+                      ) : null}
+                    </div>
+
+                    {succeededVaultItems[0] ? (
+                      <div className="mt-2 min-w-0">
+                        <p className="truncate font-mono text-[14px] font-bold tracking-wide text-[#00D26A]">
+                          {succeededVaultItems[0].token}
+                        </p>
+                        <p className="mt-0.5 truncate text-[12px] font-medium text-[#9AA8A0]">
+                          {succeededVaultItems[0].meterNickname ||
+                            (succeededVaultItems[0].meterNumber
+                              ? `Meter · ${succeededVaultItems[0].meterNumber.slice(-4)}`
+                              : "Saved offline")}
+                          {succeededVaultItems[0].units
+                            ? ` • ~${succeededVaultItems[0].units} kWh`
+                            : ""}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="mt-2">
+                        <p className="text-[12px] font-medium text-[#9AA8A0]">
+                          No tokens saved yet — tap{" "}
+                          <button
+                            type="button"
+                            onClick={handlePasteYakaSmsClick}
+                            className="inline-flex items-center gap-1 font-semibold text-[#00D26A] transition hover:underline"
+                          >
+                            + Paste Yaka SMS
+                          </button>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Card 2: Offline USSD Ready */}
+                  <div className={`${GLASS_CARD} flex flex-col justify-between p-4`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-[#F4F7F5]">
+                        Offline USSD Ready
+                      </span>
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-[#00D26A]" />
+                    </div>
+                    <p className="mt-2 text-[12px] font-medium leading-snug text-[#9AA8A0]">
+                      Works with 0 MB data • MTN MoMo &amp; Airtel Money direct checkout
+                    </p>
+                  </div>
+                </div>
               </motion.div>
             )}
 
@@ -1475,7 +1476,7 @@ export default function YakaFastApp() {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 8, scale: 0.98 }}
                 transition={{ duration: 0.15, ease: "easeOut" }}
-                className={`w-full max-w-sm ${GLASS_CARD} p-5`}
+                className={`w-full max-w-lg ${GLASS_CARD} p-5`}
               >
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="text-[15px] font-semibold text-[#F4F7F5]">
