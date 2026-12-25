@@ -719,9 +719,9 @@ export default function YakaFastApp() {
         )}
       </AnimatePresence>
 
-      <div className="relative mx-auto flex min-h-dvh max-w-md flex-col">
+      <div className="relative mx-auto flex min-h-[100dvh] w-full max-w-2xl flex-col justify-between px-4 pb-24 sm:px-6">
         {/* Sticky Liquid Glass Header */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.08] bg-[#0B0E0C]/80 px-4 py-3 backdrop-blur-2xl shadow-[inset_0_-1px_0_0_rgba(255,255,255,0.04)]">
+        <header className="sticky top-0 z-30 -mx-4 flex items-center justify-between border-b border-white/[0.08] bg-[#0B0E0C]/80 px-4 py-3 backdrop-blur-2xl shadow-[inset_0_-1px_0_0_rgba(255,255,255,0.04)] sm:-mx-6 sm:px-6">
           <div className="flex items-center gap-2.5">
             <img
               src="/logo-icon.png"
@@ -770,7 +770,7 @@ export default function YakaFastApp() {
         </header>
 
         {/* Main Content Area with Fast 150ms GPU Transitions */}
-        <main className="flex-1 px-4 pb-28 pt-4">
+        <main className="flex-1 pb-4 pt-4">
           <AnimatePresence mode="wait">
             {/* ==================== TAB 1: BUY YAKA ==================== */}
             {activeTab === "buy" && (
@@ -997,6 +997,82 @@ export default function YakaFastApp() {
                   <Zap className="h-4 w-4" />
                   Buy Token
                 </motion.button>
+
+                {/* 2-Column Liquid Glass Quick-Info Row */}
+                <div className="grid grid-cols-2 gap-3">
+                  {/* Left Card: Last Saved Token */}
+                  <div className={`${GLASS_CARD} flex flex-col justify-between p-3.5`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[#F4F7F5]">
+                        Last Saved Token
+                      </span>
+                      {succeededVaultItems[0] ? (
+                        <motion.button
+                          whileTap={FAST_TAP}
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              succeededVaultItems[0].token,
+                              `quick-${succeededVaultItems[0].id}`
+                            )
+                          }
+                          aria-label="Copy last saved token"
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#0B0E0C]/80 text-[#00D26A] transition hover:border-[#00D26A]/50 hover:bg-[#00D26A]/10"
+                        >
+                          {copiedId === `quick-${succeededVaultItems[0].id}` ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </motion.button>
+                      ) : null}
+                    </div>
+
+                    {succeededVaultItems[0] ? (
+                      <div className="mt-2 min-w-0">
+                        <p className="truncate font-mono text-[13px] font-bold tracking-wide text-[#00D26A]">
+                          {succeededVaultItems[0].token}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] font-medium text-[#9AA8A0]">
+                          {succeededVaultItems[0].meterNickname ||
+                            (succeededVaultItems[0].meterNumber
+                              ? `Meter · ${succeededVaultItems[0].meterNumber.slice(-4)}`
+                              : "Saved offline")}
+                          {succeededVaultItems[0].units
+                            ? ` • ~${succeededVaultItems[0].units} kWh`
+                            : ""}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="mt-2">
+                        <p className="text-[12px] font-medium text-[#9AA8A0]">
+                          No saved tokens yet
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handlePasteYakaSmsClick}
+                          className="mt-1 inline-flex items-center gap-1 text-[12px] font-semibold text-[#00D26A] transition hover:underline"
+                        >
+                          <ClipboardPaste className="h-3.5 w-3.5" />
+                          + Paste SMS
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Card: 0 MB Offline Ready */}
+                  <div className={`${GLASS_CARD} flex flex-col justify-between p-3.5`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[#F4F7F5]">
+                        0 MB Offline Ready
+                      </span>
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-[#00D26A]" />
+                    </div>
+                    <p className="mt-2 text-[12px] font-medium leading-snug text-[#9AA8A0]">
+                      Works offline via MTN &amp; Airtel USSD • Zero gateway fees
+                    </p>
+                  </div>
+                </div>
 
                 {/* Choose Mobile Money Direct Checkout Card */}
                 <AnimatePresence>
@@ -1347,7 +1423,7 @@ export default function YakaFastApp() {
         </main>
 
         {/* Compact Floating Liquid Glass Bottom Nav Pill */}
-        <nav className="fixed bottom-4 left-1/2 z-30 w-[92%] max-w-[380px] -translate-x-1/2 rounded-full border border-white/10 bg-[#111613]/75 px-2 py-1.5 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(255,255,255,0.1)]">
+        <nav className="fixed bottom-4 left-1/2 z-30 w-[92%] max-w-[460px] -translate-x-1/2 rounded-full border border-white/10 bg-[#111613]/75 px-2 py-1.5 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(255,255,255,0.1)]">
           <div className="grid grid-cols-3 gap-1">
             {[
               { id: "buy" as TabId, label: "Buy Yaka", Icon: Zap },
