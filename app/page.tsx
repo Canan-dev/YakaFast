@@ -12,9 +12,10 @@ import {
   Trash2,
   Plus,
   X,
-  Loader2,
-  Phone,
   ArrowRight,
+  ClipboardPaste,
+  Smartphone,
+  Sparkles,
 } from "lucide-react";
 import {
   collection,
@@ -24,23 +25,23 @@ import {
   orderBy,
   query,
   setDoc,
-  updateDoc,
   where,
 } from "firebase/firestore";
 import { db, ensureAnonymousAuth, isFirebaseConfigured } from "@/lib/firebase";
 import {
+  buildAirtelUssdHref,
+  buildMtnUssdHref,
   buildWhatsAppShareUrl,
-  calculateServiceFee,
-  detectNetwork,
   estimateUnits,
-  formatTokenGroups,
   formatUGX,
   generateExternalReference,
   isValidMeterNumber,
-  normalizeUgPhone,
+  parseYakaSms,
+  type ParsedYakaSms,
   type SavedMeter,
   type YakaTransaction,
 } from "@/lib/yaka";
+import { AdSlot } from "@/components/AdSlot";
 
 type TabId = "buy" | "vault" | "estimator";
 
@@ -52,8 +53,7 @@ const PRESET_AMOUNTS = [
   { label: "20k", value: 20000 },
   { label: "50k", value: 50000 },
 ];
-const NICKNAME_SUGGESTIONS = ["Home", "Church", "Shop", "Mom"];
-const SMS_GATEWAY_NUMBER = process.env.NEXT_PUBLIC_SMS_GATEWAY_NUMBER || "";
+const NICKNAME_SUGGESTIONS = ["Home", "Shop", "Church", "Mom"];
 
 const GLASS_CARD =
   "rounded-2xl border border-white/[0.08] bg-[#111613]/70 backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_8px_32px_rgba(0,0,0,0.45)]";
@@ -70,6 +70,18 @@ const FAST_TAP = {
   transition: { duration: 0.08, ease: "easeOut" as const },
 };
 
+function readStoredTokens(): YakaTransaction[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_TOKENS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function YakaFastApp() {
   const [activeTab, setActiveTab] = useState<TabId>("buy");
   const [isOnline, setIsOnline] = useState(true);
@@ -79,24 +91,12 @@ export default function YakaFastApp() {
   // Buy Yaka state
   const [meterNumber, setMeterNumber] = useState("");
   const [amountInput, setAmountInput] = useState("10000");
-  const [payerPhone, setPayerPhone] = useState("");
   const [savedMeters, setSavedMeters] = useState<SavedMeter[]>([]);
   const [showSaveMeter, setShowSaveMeter] = useState(false);
   const [meterNickname, setMeterNickname] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
-
-  // Transaction / Modal state
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [pendingTx, setPendingTx] = useState<YakaTransaction | null>(null);
-  const [completedTx, setCompletedTx] = useState<YakaTransaction | null>(null);
-  const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
+  const [showCheckoutCard, setShowCheckoutCard] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [ussdNotice, setUssdNotice] = useState<string | null>(null);
-
-  // Meter verification state
-  const [verifyingMeter, setVerifyingMeter] = useState(false);
-  const [verifiedOwner, setVerifiedOwner] = useState<string | null>(null);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   // Token Vault state
   const [firestoreTransactions, setFirestoreTransactions] = useState<
@@ -105,19 +105,20 @@ export default function YakaFastApp() {
   const [localSavedTokens, setLocalSavedTokens] = useState<YakaTransaction[]>(
     []
   );
-  const [showSmsModal, setShowSmsModal] = useState(false);
-  const [smsTokenInput, setSmsTokenInput] = useState("");
-  const [smsMeterInput, setSmsMeterInput] = useState("");
-  const [smsAmountInput, setSmsAmountInput] = useState("");
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [rawSmsInput, setRawSmsInput] = useState("");
   const [smsError, setSmsError] = useState<string | null>(null);
-  const [savingSms, setSavingSms] = useState(false);
+  const [vaultBanner, setVaultBanner] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Clipboard Auto-Detect Toast
+  const [detectedClipboardSms, setDetectedClipboardSms] =
+    useState<ParsedYakaSms | null>(null);
+  const dismissedTokensRef = useRef<Set<string>>(new Set());
+  const shareHandledRef = useRef(false);
 
   // Estimator state
   const [estAmountInput, setEstAmountInput] = useState("20000");
-
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const snapshotUnsubRef = useRef<(() => void) | null>(null);
 
   // Derived calculations
   const powerAmount = useMemo(() => {
@@ -125,15 +126,10 @@ export default function YakaFastApp() {
     return Number.isFinite(num) ? num : 0;
   }, [amountInput]);
 
-  const serviceFee = useMemo(
-    () => (powerAmount >= 5000 ? calculateServiceFee(powerAmount) : 0),
-    [powerAmount]
-  );
-  const totalAmount = powerAmount + serviceFee;
   const units = useMemo(() => estimateUnits(powerAmount), [powerAmount]);
-  const detectedNetwork = useMemo(() => detectNetwork(payerPhone), [payerPhone]);
   const meterDigits = meterNumber.replace(/\D/g, "").slice(0, 11);
-  const isCurrentMeterSaved = savedMeters.some((m) => m.number === meterDigits);
+  const activeSavedMeter = savedMeters.find((m) => m.number === meterDigits);
+  const isCurrentMeterSaved = Boolean(activeSavedMeter);
   const showInlineSaveRow =
     showSaveMeter ||
     (isValidMeterNumber(meterDigits) && !isCurrentMeterSaved);
@@ -143,55 +139,53 @@ export default function YakaFastApp() {
     return Number.isFinite(num) ? num : 0;
   }, [estAmountInput]);
   const estUnits = useMemo(() => estimateUnits(estAmount), [estAmount]);
-  const estFee = useMemo(
-    () => (estAmount >= 5000 ? calculateServiceFee(estAmount) : 0),
-    [estAmount]
-  );
 
-  // Online/offline detection (only read navigator.onLine after mount)
-  useEffect(() => {
-    setMounted(true);
-    setIsOnline(navigator.onLine);
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
+  // Live preview inside the Paste SMS modal
+  const parsedModalSms = useMemo(() => parseYakaSms(rawSmsInput), [rawSmsInput]);
 
-  // Load saved meters and locally cached tokens from localStorage
+  // Merge Firestore + localStorage tokens deduplicated by id/tokenDigits, newest first
+  const succeededVaultItems = useMemo(() => {
+    const byToken = new Map<string, YakaTransaction>();
+    for (const item of localSavedTokens) {
+      if (item.token) {
+        const key = item.token.replace(/\D/g, "") || item.id;
+        byToken.set(key, item);
+      }
+    }
+    for (const item of firestoreTransactions) {
+      if (item.token) {
+        const key = item.token.replace(/\D/g, "") || item.id;
+        const existing = byToken.get(key);
+        byToken.set(key, existing ? { ...existing, ...item } : item);
+      }
+    }
+    return Array.from(byToken.values()).sort(
+      (a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)
+    );
+  }, [firestoreTransactions, localSavedTokens]);
+
+  const savedTokenDigitsSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of succeededVaultItems) {
+      const digits = (item.token || "").replace(/\D/g, "");
+      if (digits.length === 20) set.add(digits);
+    }
+    return set;
+  }, [succeededVaultItems]);
+
+  const savedTokenDigitsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = window.localStorage.getItem(METERS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setSavedMeters(parsed);
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-    try {
-      const rawTokens = window.localStorage.getItem(SAVED_TOKENS_STORAGE_KEY);
-      if (rawTokens) {
-        const parsed = JSON.parse(rawTokens);
-        if (Array.isArray(parsed)) {
-          setLocalSavedTokens(parsed);
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+    savedTokenDigitsRef.current = savedTokenDigitsSet;
+  }, [savedTokenDigitsSet]);
 
   const persistLocalToken = useCallback((tx: YakaTransaction) => {
+    const digits = tx.token.replace(/\D/g, "");
     setLocalSavedTokens((prev) => {
-      const filtered = prev.filter((item) => item.id !== tx.id);
+      const filtered = prev.filter(
+        (item) =>
+          item.id !== tx.id &&
+          (digits.length !== 20 || item.token.replace(/\D/g, "") !== digits)
+      );
       const next = [tx, ...filtered].sort(
         (a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)
       );
@@ -222,56 +216,97 @@ export default function YakaFastApp() {
     });
   }, []);
 
-  // Automatically verify Yaka meter owner whenever 11 digits are entered
+  const showTemporaryVaultBanner = useCallback((msg: string) => {
+    setVaultBanner(msg);
+    setTimeout(() => {
+      setVaultBanner((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  }, []);
+
+  const saveParsedSms = useCallback(
+    async (
+      parsed: ParsedYakaSms,
+      source: "SMS" | "CLIPBOARD" | "SHARE"
+    ): Promise<"saved" | "duplicate"> => {
+      const currentStored = readStoredTokens();
+      const alreadyExists =
+        savedTokenDigitsRef.current.has(parsed.tokenDigits) ||
+        currentStored.some(
+          (item) => item.token.replace(/\D/g, "") === parsed.tokenDigits
+        );
+
+      if (alreadyExists) {
+        return "duplicate";
+      }
+
+      let currentUid = uid;
+      if (!currentUid && isFirebaseConfigured) {
+        currentUid = await ensureAnonymousAuth().catch(() => null);
+        if (currentUid) setUid(currentUid);
+      }
+
+      const effectiveMeter = parsed.meterNumber || meterDigits || "";
+      const matchedMeter = savedMeters.find((m) => m.number === effectiveMeter);
+      const id = generateExternalReference();
+
+      const record: YakaTransaction = {
+        id,
+        uid: currentUid || "local",
+        externalReference: id,
+        meterNumber: effectiveMeter,
+        meterNickname: matchedMeter?.nickname,
+        powerAmount: parsed.powerAmount || 0,
+        status: "SUCCEEDED",
+        token: parsed.token,
+        units: parsed.units,
+        source,
+        createdAt: Date.now(),
+      };
+
+      persistLocalToken(record);
+      if (db && currentUid) {
+        setDoc(doc(db, "transactions", id), record, { merge: true }).catch(
+          () => undefined
+        );
+      }
+
+      return "saved";
+    },
+    [meterDigits, persistLocalToken, savedMeters, uid]
+  );
+
+  // Online/offline detection
   useEffect(() => {
-    if (meterDigits.length !== 11) {
-      setVerifyingMeter(false);
-      setVerifiedOwner(null);
-      setVerifyError(null);
-      return;
-    }
-
-    if (!navigator.onLine) {
-      setVerifyingMeter(false);
-      setVerifiedOwner(null);
-      setVerifyError(null);
-      return;
-    }
-
-    let cancelled = false;
-    setVerifyingMeter(true);
-    setVerifiedOwner(null);
-    setVerifyError(null);
-
-    fetch("/api/verify-meter", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ meterNumber: meterDigits }),
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        if (cancelled) return;
-        if (data.valid && data.ownerName) {
-          setVerifiedOwner(String(data.ownerName));
-        } else {
-          setVerifyError(data.error || "Could not verify meter name.");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setVerifyError(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setVerifyingMeter(false);
-      });
-
+    setMounted(true);
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     return () => {
-      cancelled = true;
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
     };
-  }, [meterDigits]);
+  }, []);
 
-  // Silent Firebase Anonymous Auth on load
+  // Load saved meters and locally cached tokens from localStorage
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(METERS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setSavedMeters(parsed.slice(0, 5));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setLocalSavedTokens(readStoredTokens());
+  }, []);
+
+  // Silent Firebase Anonymous Auth on load (optional cloud sync)
   useEffect(() => {
     if (!isFirebaseConfigured) return;
     ensureAnonymousAuth()
@@ -295,22 +330,18 @@ export default function YakaFastApp() {
         const items: YakaTransaction[] = [];
         snap.forEach((docSnap) => {
           const data = docSnap.data() as Partial<YakaTransaction>;
+          if (!data.token) return;
           items.push({
             id: docSnap.id,
             uid: data.uid ?? uid,
             externalReference: data.externalReference ?? docSnap.id,
             meterNumber: data.meterNumber ?? "",
             meterNickname: data.meterNickname,
-            ownerName: data.ownerName,
             powerAmount: Number(data.powerAmount ?? 0),
-            serviceFee: Number(data.serviceFee ?? 0),
-            totalAmount: Number(data.totalAmount ?? 0),
-            payerPhone: data.payerPhone ?? "",
-            network: data.network ?? null,
-            status: data.status ?? "PENDING",
+            status: "SUCCEEDED",
             token: data.token,
             units: data.units,
-            source: data.source ?? "MOMO",
+            source: data.source ?? "SMS",
             createdAt: Number(data.createdAt ?? Date.now()),
           });
         });
@@ -321,20 +352,68 @@ export default function YakaFastApp() {
     return () => unsub();
   }, [uid]);
 
-  const clearActiveListeners = useCallback(() => {
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    if (snapshotUnsubRef.current) {
-      snapshotUnsubRef.current();
-      snapshotUnsubRef.current = null;
-    }
-  }, []);
-
+  // PWA Share Target: handle ?sms=... on load
   useEffect(() => {
-    return () => clearActiveListeners();
-  }, [clearActiveListeners]);
+    if (typeof window === "undefined" || shareHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedSms = params.get("sms");
+    if (!sharedSms) return;
+    shareHandledRef.current = true;
+
+    const cleanUrl = window.location.pathname + window.location.hash;
+    window.history.replaceState({}, "", cleanUrl);
+
+    const parsed = parseYakaSms(sharedSms);
+    if (parsed) {
+      saveParsedSms(parsed, "SHARE").then((result) => {
+        setActiveTab("vault");
+        showTemporaryVaultBanner(
+          result === "saved"
+            ? "Token extracted and saved from shared SMS"
+            : "This token is already in your Saved Tokens"
+        );
+      });
+    } else {
+      setActiveTab("vault");
+      setRawSmsInput(sharedSms);
+      setSmsError("No 20-digit token found in the shared text. Check below.");
+      setShowPasteModal(true);
+    }
+  }, [saveParsedSms, showTemporaryVaultBanner]);
+
+  // Auto-detect 20-digit Yaka token on clipboard when returning to the app
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+
+    const checkClipboard = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (!navigator.clipboard?.readText) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        if (!text || text.length < 20) return;
+        const parsed = parseYakaSms(text);
+        if (!parsed) return;
+        if (dismissedTokensRef.current.has(parsed.tokenDigits)) return;
+
+        const currentStored = readStoredTokens();
+        const exists =
+          savedTokenDigitsRef.current.has(parsed.tokenDigits) ||
+          currentStored.some(
+            (item) => item.token.replace(/\D/g, "") === parsed.tokenDigits
+          );
+        if (!exists) {
+          setDetectedClipboardSms(parsed);
+        }
+      } catch {
+        // Silent fail when clipboard permission isn't granted
+      }
+    };
+
+    document.addEventListener("visibilitychange", checkClipboard);
+    return () => {
+      document.removeEventListener("visibilitychange", checkClipboard);
+    };
+  }, []);
 
   const copyText = useCallback(async (text: string, id: string) => {
     try {
@@ -365,7 +444,7 @@ export default function YakaFastApp() {
         const raw = window.localStorage.getItem(METERS_STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length >= prev.length) {
+          if (Array.isArray(parsed)) {
             existing = parsed;
           }
         }
@@ -410,204 +489,103 @@ export default function YakaFastApp() {
     });
   };
 
-  const handleUssdFallback = async (code: string, label: string) => {
-    if (isValidMeterNumber(meterDigits)) {
-      await copyText(meterDigits, "ussd-meter");
-      setUssdNotice(`Meter copied. Dial ${code} (${label})`);
-    } else {
-      setUssdNotice(`Opening ${code} (${label})`);
-    }
-    setTimeout(() => setUssdNotice(null), 3500);
-    const encoded = code.replace("#", "%23");
-    window.location.href = `tel:${encoded}`;
-  };
-
   const handleBuyToken = async () => {
     setFormError(null);
-    setPaymentMessage(null);
 
     if (!isValidMeterNumber(meterDigits)) {
       setFormError("Enter a valid 11-digit Yaka meter number.");
+      setShowCheckoutCard(false);
       return;
     }
     if (powerAmount < 5000) {
       setFormError("Minimum power amount is UGX 5,000.");
+      setShowCheckoutCard(false);
       return;
     }
 
-    // Zero Data Mode: launch pre-filled native SMS app
-    if (!navigator.onLine) {
-      const normalized = payerPhone.trim()
-        ? normalizeUgPhone(payerPhone) || payerPhone.replace(/\D/g, "")
-        : "";
-      const body = `YAKA%20${meterDigits}%20${powerAmount}${
-        normalized ? `%20${normalized}` : ""
-      }`;
-      window.location.href = `sms:${SMS_GATEWAY_NUMBER}?body=${body}`;
+    // Automatically copy meterNumber to clipboard as a backup
+    try {
+      await navigator.clipboard.writeText(meterDigits);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = meterDigits;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    }
+
+    setShowCheckoutCard(true);
+  };
+
+  const handlePasteYakaSmsClick = async () => {
+    setSmsError(null);
+    if (!navigator.clipboard?.readText) {
+      setRawSmsInput("");
+      setShowPasteModal(true);
       return;
-    }
-
-    const normalizedPhone = normalizeUgPhone(payerPhone);
-    if (!normalizedPhone) {
-      setFormError("Enter a valid MTN or Airtel Mobile Money number.");
-      return;
-    }
-
-    clearActiveListeners();
-    setIsSubmitting(true);
-    setCompletedTx(null);
-
-    const externalReference = generateExternalReference();
-    const matchedMeter = savedMeters.find((m) => m.number === meterDigits);
-    let currentUid = uid;
-    if (!currentUid && isFirebaseConfigured) {
-      currentUid = await ensureAnonymousAuth().catch(() => null);
-      if (currentUid) setUid(currentUid);
-    }
-
-    const draftTx: YakaTransaction = {
-      id: externalReference,
-      uid: currentUid || "local",
-      externalReference,
-      meterNumber: meterDigits,
-      meterNickname: matchedMeter?.nickname,
-      ownerName: verifiedOwner || undefined,
-      powerAmount,
-      serviceFee,
-      totalAmount,
-      payerPhone: normalizedPhone,
-      network: detectedNetwork,
-      status: "PENDING",
-      units,
-      source: "MOMO",
-      createdAt: Date.now(),
-    };
-
-    if (db && currentUid) {
-      setDoc(doc(db, "transactions", externalReference), draftTx).catch(
-        () => undefined
-      );
     }
 
     try {
-      const res = await fetch("/api/pay", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          externalReference,
-          meterNumber: meterDigits,
-          powerAmount,
-          payerPhone: normalizedPhone,
-        }),
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        if (db && currentUid) {
-          updateDoc(doc(db, "transactions", externalReference), {
-            status: "FAILED",
-          }).catch(() => undefined);
-        }
-        setFormError(data.error || "Could not start Mobile Money payment.");
-        setIsSubmitting(false);
+      const clipText = await navigator.clipboard.readText();
+      const parsed = parseYakaSms(clipText);
+      if (parsed) {
+        const result = await saveParsedSms(parsed, "SMS");
+        showTemporaryVaultBanner(
+          result === "saved"
+            ? `Saved token ${parsed.token.slice(0, 9)}... from clipboard`
+            : "This token is already in your Saved Tokens"
+        );
         return;
       }
 
-      setPendingTx(draftTx);
-      setPaymentMessage("Enter your Mobile Money PIN on your phone");
-      setIsSubmitting(false);
-
-      if (db && currentUid) {
-        snapshotUnsubRef.current = onSnapshot(
-          doc(db, "transactions", externalReference),
-          (snap) => {
-            if (!snap.exists()) return;
-            const d = snap.data() as YakaTransaction;
-            if (d.status === "SUCCEEDED" && d.token) {
-              clearActiveListeners();
-              const finished: YakaTransaction = {
-                ...draftTx,
-                ...d,
-                id: snap.id,
-                ownerName: d.ownerName || draftTx.ownerName,
-              };
-              persistLocalToken(finished);
-              setPendingTx(null);
-              setPaymentMessage(null);
-              setCompletedTx(finished);
-            } else if (d.status === "FAILED") {
-              clearActiveListeners();
-              setPendingTx(null);
-              setPaymentMessage(null);
-              setFormError("Payment was cancelled or failed. Try again.");
-            }
-          }
-        );
-      }
-
-      let attempts = 0;
-      pollTimerRef.current = setInterval(async () => {
-        attempts += 1;
-        if (attempts > 40) {
-          clearActiveListeners();
-          setPendingTx(null);
-          setPaymentMessage(null);
-          setFormError(
-            "Timed out waiting for PIN confirmation. Check Saved Tokens shortly."
-          );
-          return;
-        }
-        try {
-          const statusRes = await fetch("/api/status", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              externalReference,
-              meterNumber: meterDigits,
-              powerAmount,
-            }),
-          });
-          const statusData = await statusRes.json();
-
-          if (statusData.status === "SUCCEEDED" && statusData.token) {
-            clearActiveListeners();
-            const finished: YakaTransaction = {
-              ...draftTx,
-              status: "SUCCEEDED",
-              token: statusData.token,
-              units: statusData.units ?? units,
-            };
-            // Save immediately to localStorage AND Firestore
-            persistLocalToken(finished);
-            if (db && currentUid) {
-              setDoc(doc(db, "transactions", externalReference), finished, {
-                merge: true,
-              }).catch(() => undefined);
-            }
-            setPendingTx(null);
-            setPaymentMessage(null);
-            setCompletedTx(finished);
-          } else if (statusData.status === "FAILED") {
-            clearActiveListeners();
-            if (db && currentUid) {
-              updateDoc(doc(db, "transactions", externalReference), {
-                status: "FAILED",
-              }).catch(() => undefined);
-            }
-            setPendingTx(null);
-            setPaymentMessage(null);
-            setFormError(
-              statusData.reason || "Transaction was not completed."
-            );
-          }
-        } catch {
-          // keep polling quietly
-        }
-      }, 3500);
+      // Clipboard readable, but no valid 20-digit token found — open modal pre-filled
+      setRawSmsInput(clipText || "");
+      setSmsError(
+        clipText?.trim()
+          ? "No 20-digit Yaka token found in clipboard. Paste your full SMS below."
+          : "Paste your Yaka SMS below to extract the token automatically."
+      );
+      setShowPasteModal(true);
     } catch {
-      setFormError("Could not reach payment server. Check your connection.");
-      setIsSubmitting(false);
+      // Clipboard permission blocked — open clean manual paste box
+      setRawSmsInput("");
+      setSmsError(null);
+      setShowPasteModal(true);
     }
+  };
+
+  const handleSaveManualSms = async () => {
+    setSmsError(null);
+    const parsed = parseYakaSms(rawSmsInput);
+    if (!parsed) {
+      setSmsError(
+        "Paste a message containing a 20-digit Yaka token (e.g. 1234-5678-9012-3456-7890)."
+      );
+      return;
+    }
+
+    const result = await saveParsedSms(parsed, "SMS");
+    setRawSmsInput("");
+    setShowPasteModal(false);
+    showTemporaryVaultBanner(
+      result === "saved"
+        ? "Token extracted and saved offline"
+        : "This token is already in your Saved Tokens"
+    );
+  };
+
+  const handleSaveDetectedToast = async () => {
+    if (!detectedClipboardSms) return;
+    const sms = detectedClipboardSms;
+    setDetectedClipboardSms(null);
+    const result = await saveParsedSms(sms, "CLIPBOARD");
+    setActiveTab("vault");
+    showTemporaryVaultBanner(
+      result === "saved"
+        ? "New token saved permanently to your vault"
+        : "This token is already in your Saved Tokens"
+    );
   };
 
   const handleDeleteToken = async (item: YakaTransaction) => {
@@ -627,79 +605,6 @@ export default function YakaFastApp() {
     }
   };
 
-  const handleSaveSmsToken = async () => {
-    setSmsError(null);
-    const formattedToken = formatTokenGroups(smsTokenInput);
-    const tokenDigits = formattedToken.replace(/\D/g, "");
-    const cleanMeter = smsMeterInput.replace(/\D/g, "").slice(0, 11);
-    const amt = Math.round(Number(smsAmountInput.replace(/[^\d]/g, ""))) || 0;
-
-    if (tokenDigits.length !== 20) {
-      setSmsError("Enter all 20 digits of the Yaka token.");
-      return;
-    }
-    if (!isValidMeterNumber(cleanMeter)) {
-      setSmsError("Enter a valid 11-digit meter number.");
-      return;
-    }
-
-    setSavingSms(true);
-    let currentUid = uid;
-    if (!currentUid && isFirebaseConfigured) {
-      currentUid = await ensureAnonymousAuth().catch(() => null);
-      if (currentUid) setUid(currentUid);
-    }
-
-    const id = generateExternalReference();
-    const record: YakaTransaction = {
-      id,
-      uid: currentUid || "local",
-      externalReference: id,
-      meterNumber: cleanMeter,
-      powerAmount: amt,
-      serviceFee: amt > 0 ? calculateServiceFee(amt) : 0,
-      totalAmount: amt > 0 ? amt + calculateServiceFee(amt) : 0,
-      payerPhone: "",
-      status: "SUCCEEDED",
-      token: formattedToken,
-      units: amt > 0 ? estimateUnits(amt) : undefined,
-      source: "SMS",
-      createdAt: Date.now(),
-    };
-
-    persistLocalToken(record);
-    if (db && currentUid) {
-      await setDoc(doc(db, "transactions", id), record, { merge: true }).catch(
-        () => undefined
-      );
-    }
-
-    setSmsTokenInput("");
-    setSmsMeterInput("");
-    setSmsAmountInput("");
-    setSavingSms(false);
-    setShowSmsModal(false);
-  };
-
-  // Merge Firestore + localStorage tokens deduplicated by id, newest first
-  const succeededVaultItems = useMemo(() => {
-    const map = new Map<string, YakaTransaction>();
-    for (const item of localSavedTokens) {
-      if (item.status === "SUCCEEDED" && item.token) {
-        map.set(item.id, item);
-      }
-    }
-    for (const item of firestoreTransactions) {
-      if (item.status === "SUCCEEDED" && item.token) {
-        const existing = map.get(item.id);
-        map.set(item.id, existing ? { ...existing, ...item } : item);
-      }
-    }
-    return Array.from(map.values()).sort(
-      (a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)
-    );
-  }, [firestoreTransactions, localSavedTokens]);
-
   return (
     <div className="relative min-h-dvh overflow-x-clip bg-[#070908] text-[#F4F7F5]">
       {/* Subtle ambient emerald radial glow behind the top of the screen */}
@@ -707,6 +612,56 @@ export default function YakaFastApp() {
         aria-hidden="true"
         className="pointer-events-none fixed inset-x-0 top-0 h-[440px] bg-[radial-gradient(ellipse_at_top,rgba(0,210,106,0.12),transparent_60%)]"
       />
+
+      {/* Floating Auto-Detect Clipboard Token Toast */}
+      <AnimatePresence>
+        {detectedClipboardSms && (
+          <motion.div
+            initial={{ opacity: 0, y: -24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -24 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="fixed left-1/2 top-3 z-50 w-[94%] max-w-md -translate-x-1/2 rounded-2xl border border-[#00D26A]/45 bg-[#0B140F]/95 px-3.5 py-2.5 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.65),0_0_24px_rgba(0,210,106,0.2)]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Sparkles className="h-4 w-4 shrink-0 text-[#00D26A]" />
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-semibold text-[#F4F7F5]">
+                    New Yaka Token Detected!
+                  </p>
+                  <p className="truncate font-mono text-[11px] text-[#00D26A]">
+                    {detectedClipboardSms.token}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <motion.button
+                  whileTap={FAST_TAP}
+                  type="button"
+                  onClick={handleSaveDetectedToast}
+                  className="rounded-xl bg-[#00D26A] px-3 py-1.5 text-[12px] font-bold text-[#050A07] transition hover:bg-[#00B85C]"
+                >
+                  Save Now
+                </motion.button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissedTokensRef.current.add(
+                      detectedClipboardSms.tokenDigits
+                    );
+                    setDetectedClipboardSms(null);
+                  }}
+                  className="rounded-lg p-1 text-[#9AA8A0] hover:text-[#F4F7F5]"
+                  aria-label="Dismiss detected token"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="relative mx-auto flex min-h-dvh max-w-md flex-col">
         {/* Sticky Liquid Glass Header */}
@@ -734,7 +689,7 @@ export default function YakaFastApp() {
                 Fast &amp; Safe
               </>
             ) : (
-              <>⚡ No Data Mode</>
+              <>⚡ Offline Ready</>
             )}
           </span>
         </header>
@@ -749,441 +704,299 @@ export default function YakaFastApp() {
                 {...FAST_TAB_TRANSITION}
                 className="space-y-4"
               >
-                {completedTx && completedTx.token ? (
-                  <div className={`${GLASS_CARD} border-[#00D26A]/35 p-5`}>
-                    <div className="mb-3 flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-[#00D26A]">
-                        <Check className="h-5 w-5" />
-                        <span className="text-[15px] font-semibold">
-                          Token Ready
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setCompletedTx(null)}
-                        className="rounded-lg p-1 text-[#9AA8A0] transition hover:text-[#F4F7F5]"
-                        aria-label="New purchase"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <p className="text-[13px] font-medium text-[#9AA8A0]">
-                      20-Digit Yaka Token
-                    </p>
-                    <div className="mt-1.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3 py-4 text-center font-mono text-[18px] font-bold tracking-wider text-[#F4F7F5]">
-                      {completedTx.token}
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
-                      <div className="rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
-                        <p className="font-medium text-[#9AA8A0]">Meter</p>
-                        <p className="mt-0.5 font-mono font-semibold tracking-wider text-[#F4F7F5]">
-                          {completedTx.meterNumber}
-                        </p>
-                        {completedTx.ownerName && (
-                          <p className="mt-0.5 text-[12px] font-medium text-[#00D26A]">
-                            {completedTx.ownerName}
-                          </p>
-                        )}
-                      </div>
-                      <div className="rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
-                        <p className="font-medium text-[#9AA8A0]">Units</p>
-                        <p className="mt-0.5 font-semibold text-[#00D26A]">
-                          ~
-                          {completedTx.units ??
-                            estimateUnits(completedTx.powerAmount)}{" "}
-                          kWh
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-2 gap-2.5">
-                      <motion.button
-                        whileTap={FAST_TAP}
-                        type="button"
-                        onClick={() => copyText(completedTx.token!, "receipt")}
-                        className="flex items-center justify-center gap-2 rounded-xl bg-[#00D26A] py-3 text-[14px] font-semibold text-[#050A07] shadow-[0_6px_20px_rgba(0,210,106,0.28)] transition hover:bg-[#00B85C]"
-                      >
-                        {copiedId === "receipt" ? (
-                          <>
-                            <Check className="h-4 w-4" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-4 w-4" />
-                            Copy token
-                          </>
-                        )}
-                      </motion.button>
-                      <motion.a
-                        whileTap={FAST_TAP}
-                        href={buildWhatsAppShareUrl({
-                          meterNumber: completedTx.meterNumber,
-                          token: completedTx.token,
-                          units: completedTx.units,
-                          powerAmount: completedTx.powerAmount,
-                        })}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 py-3 text-[14px] font-semibold text-[#F4F7F5] transition hover:border-[#00D26A]/50"
-                      >
-                        <Share2 className="h-4 w-4" />
-                        Share (WhatsApp)
-                      </motion.a>
-                    </div>
+                {/* Meter Details Card */}
+                <section className={`${GLASS_CARD} p-4`}>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <label
+                      htmlFor="meter-input"
+                      className="text-[15px] font-semibold text-[#F4F7F5]"
+                    >
+                      Meter details
+                    </label>
+                    <span
+                      className={`font-mono text-[13px] font-semibold ${
+                        meterDigits.length === 11
+                          ? "text-[#00D26A]"
+                          : "text-[#9AA8A0]"
+                      }`}
+                    >
+                      {meterDigits.length}/11
+                    </span>
                   </div>
-                ) : (
-                  <>
-                    {/* Meter Details Card (Saved Meters always visible at top) */}
-                    <section className={`${GLASS_CARD} p-4`}>
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <label
-                          htmlFor="meter-input"
-                          className="text-[15px] font-semibold text-[#F4F7F5]"
-                        >
-                          Meter details
-                        </label>
-                        <span
-                          className={`font-mono text-[13px] font-semibold ${
-                            meterDigits.length === 11
-                              ? "text-[#00D26A]"
-                              : "text-[#9AA8A0]"
+
+                  {/* Horizontal scrollable row of up to 5 saved meter chips */}
+                  <div className="no-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-0.5">
+                    {savedMeters.map((m) => {
+                      const selected = meterDigits === m.number;
+                      return (
+                        <motion.div
+                          key={m.number}
+                          whileTap={FAST_TAP}
+                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium backdrop-blur-md transition ${
+                            selected
+                              ? "border-[#00D26A]/70 bg-[#00D26A]/15 text-[#00D26A] shadow-[0_0_12px_rgba(0,210,106,0.18)]"
+                              : "border-white/[0.08] bg-[#0B0E0C]/75 text-[#F4F7F5]"
                           }`}
                         >
-                          {meterDigits.length}/11
-                        </span>
-                      </div>
-
-                      {/* Always-visible Saved Meters Row (horizontal scrollable) */}
-                      <div className="no-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-0.5">
-                        {savedMeters.map((m) => {
-                          const selected = meterDigits === m.number;
-                          return (
-                            <motion.div
-                              key={m.number}
-                              whileTap={FAST_TAP}
-                              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium backdrop-blur-md transition ${
-                                selected
-                                  ? "border-[#00D26A]/70 bg-[#00D26A]/15 text-[#00D26A] shadow-[0_0_12px_rgba(0,210,106,0.18)]"
-                                  : "border-white/[0.08] bg-[#0B0E0C]/75 text-[#F4F7F5]"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMeterNumber(m.number);
-                                  setShowSaveMeter(false);
-                                  setFormError(null);
-                                }}
-                                className="flex items-center gap-1 whitespace-nowrap"
-                              >
-                                <span>{m.nickname}</span>
-                                <span className="font-mono text-[12px] opacity-75">
-                                  · {m.number.slice(-4)}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveSavedMeter(m.number)}
-                                className="ml-0.5 text-[#9AA8A0] hover:text-[#F4F7F5]"
-                                aria-label={`Remove ${m.nickname}`}
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </motion.div>
-                          );
-                        })}
-
-                        <motion.button
-                          whileTap={FAST_TAP}
-                          type="button"
-                          onClick={() => setShowSaveMeter((v) => !v)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-[#00D26A]/45 bg-[#00D26A]/10 px-3 py-1.5 text-[13px] font-medium whitespace-nowrap text-[#00D26A] transition hover:bg-[#00D26A]/15"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Save
-                        </motion.button>
-                      </div>
-
-                      <input
-                        id="meter-input"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={11}
-                        value={meterDigits}
-                        onChange={(e) => {
-                          setMeterNumber(
-                            e.target.value.replace(/\D/g, "").slice(0, 11)
-                          );
-                          setFormError(null);
-                        }}
-                        placeholder="Enter 11-digit Yaka meter"
-                        className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3.5 py-3 font-mono text-[16px] font-semibold tracking-wider text-[#F4F7F5] placeholder:font-sans placeholder:text-[15px] placeholder:font-normal placeholder:tracking-normal placeholder:text-[#9AA8A0]/60 outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
-                      />
-
-                      {/* Verified Meter Owner Badge */}
-                      {verifyingMeter && (
-                        <div className="mt-2.5 flex items-center gap-2 text-[13px] font-medium text-[#9AA8A0]">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00D26A]" />
-                          Checking meter name...
-                        </div>
-                      )}
-                      {!verifyingMeter && verifiedOwner && (
-                        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#00D26A]/30 bg-[#00D26A]/10 px-3 py-1 text-[13px] font-semibold text-[#00D26A]">
-                          <Check className="h-3.5 w-3.5" />
-                          <span>
-                            {(() => {
-                              const saved = savedMeters.find(
-                                (m) => m.number === meterDigits
-                              );
-                              return saved
-                                ? `${saved.nickname} • ${verifiedOwner}`
-                                : `Meter Owner: ${verifiedOwner}`;
-                            })()}
-                          </span>
-                        </div>
-                      )}
-                      {!verifyingMeter && verifyError && (
-                        <p className="mt-2 text-[12px] font-medium text-[#9AA8A0]">
-                          {verifyError}
-                        </p>
-                      )}
-
-                      {/* Inline Quick-Save Meter Row */}
-                      {showInlineSaveRow && (
-                        <div className="mt-3 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {NICKNAME_SUGGESTIONS.map((name) => (
-                              <motion.button
-                                key={name}
-                                whileTap={FAST_TAP}
-                                type="button"
-                                onClick={() => setMeterNickname(name)}
-                                className={`rounded-full border px-3 py-1 text-[13px] font-medium transition ${
-                                  meterNickname === name
-                                    ? "border-[#00D26A] bg-[#00D26A]/15 text-[#00D26A]"
-                                    : "border-white/[0.08] bg-[#111613]/80 text-[#9AA8A0] hover:text-[#F4F7F5]"
-                                }`}
-                              >
-                                {name}
-                              </motion.button>
-                            ))}
-                          </div>
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              value={meterNickname}
-                              onChange={(e) => setMeterNickname(e.target.value)}
-                              placeholder="Custom label"
-                              maxLength={16}
-                              className="min-w-0 flex-1 rounded-xl border border-white/[0.08] bg-[#111613]/80 px-3 py-2 text-[14px] font-medium text-[#F4F7F5] placeholder:text-[#9AA8A0]/60 outline-none focus:border-[#00D26A]"
-                            />
-                            <motion.button
-                              whileTap={FAST_TAP}
-                              type="button"
-                              onClick={() => handleSaveMeter()}
-                              className="shrink-0 rounded-xl bg-[#00D26A] px-3.5 py-2 text-[13px] font-semibold text-[#050A07] transition hover:bg-[#00B85C]"
-                            >
-                              Save Meter
-                            </motion.button>
-                          </div>
-                        </div>
-                      )}
-                    </section>
-
-                    {/* Amount Selection Card */}
-                    <section className={`${GLASS_CARD} p-4`}>
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <label
-                          htmlFor="amount-input"
-                          className="text-[15px] font-semibold text-[#F4F7F5]"
-                        >
-                          Amount (UGX)
-                        </label>
-                        <span className="text-[13px] font-medium text-[#9AA8A0]">
-                          Min 5,000
-                        </span>
-                      </div>
-
-                      <div className="mb-3 grid grid-cols-4 gap-2">
-                        {PRESET_AMOUNTS.map((preset) => {
-                          const active = powerAmount === preset.value;
-                          return (
-                            <motion.button
-                              key={preset.value}
-                              whileTap={FAST_TAP}
-                              type="button"
-                              onClick={() => {
-                                setAmountInput(String(preset.value));
-                                setFormError(null);
-                              }}
-                              className={`rounded-xl border py-2.5 text-[14px] font-semibold transition ${
-                                active
-                                  ? "border-[#00D26A]/80 bg-[#00D26A]/15 text-[#00D26A] shadow-[inset_0_1px_0_0_rgba(0,210,106,0.25),0_0_16px_rgba(0,210,106,0.16)]"
-                                  : "border-white/[0.08] bg-[#0B0E0C]/75 text-[#F4F7F5] hover:border-[#00D26A]/40"
-                              }`}
-                            >
-                              {preset.label}
-                            </motion.button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="relative">
-                        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[#9AA8A0]">
-                          UGX
-                        </span>
-                        <input
-                          id="amount-input"
-                          type="number"
-                          inputMode="numeric"
-                          min={5000}
-                          step={500}
-                          value={amountInput}
-                          onChange={(e) => {
-                            setAmountInput(e.target.value);
-                            setFormError(null);
-                          }}
-                          placeholder="10000"
-                          className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 py-3 pl-13 pr-3.5 font-mono text-[16px] font-semibold text-[#F4F7F5] outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
-                        />
-                      </div>
-                    </section>
-
-                    {/* Breakdown Card */}
-                    <section className={`${GLASS_CARD} p-4`}>
-                      <div className="space-y-2.5 text-[13px]">
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-[#9AA8A0]">
-                            Estimated Units
-                          </span>
-                          <span className="font-semibold text-[#00D26A]">
-                            ~{units} kWh
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-[#9AA8A0]">
-                            Power Value
-                          </span>
-                          <span className="font-mono font-semibold text-[#F4F7F5]">
-                            {formatUGX(powerAmount)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-[#9AA8A0]">
-                            Service Fee
-                          </span>
-                          <span className="font-mono font-semibold text-[#F4F7F5]">
-                            {formatUGX(serviceFee)}
-                          </span>
-                        </div>
-                        <div className="my-1 border-t border-white/[0.08]" />
-                        <div className="flex items-center justify-between text-[15px] font-semibold">
-                          <span className="text-[#F4F7F5]">Total to Pay</span>
-                          <span className="font-mono text-[#F4F7F5]">
-                            {formatUGX(totalAmount)}
-                          </span>
-                        </div>
-                      </div>
-                    </section>
-
-                    {/* Mobile Money Payer Phone Card */}
-                    <section className={`${GLASS_CARD} p-4`}>
-                      <div className="mb-2.5 flex items-center justify-between">
-                        <label
-                          htmlFor="phone-input"
-                          className="text-[15px] font-semibold text-[#F4F7F5]"
-                        >
-                          Mobile Money number
-                        </label>
-                        {detectedNetwork && (
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[12px] font-bold tracking-wide ${
-                              detectedNetwork === "MTN"
-                                ? "bg-[#FFCC00]/15 text-[#FFCC00]"
-                                : "bg-[#FF3B30]/15 text-[#FF5E57]"
-                            }`}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMeterNumber(m.number);
+                              setShowSaveMeter(false);
+                              setShowCheckoutCard(false);
+                              setFormError(null);
+                            }}
+                            className="flex items-center gap-1 whitespace-nowrap"
                           >
-                            {detectedNetwork}
-                          </span>
-                        )}
-                      </div>
-                      <div className="relative">
-                        <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9AA8A0]" />
-                        <input
-                          id="phone-input"
-                          type="tel"
-                          inputMode="tel"
-                          value={payerPhone}
-                          onChange={(e) => {
-                            setPayerPhone(e.target.value);
-                            setFormError(null);
-                          }}
-                          placeholder="0772 123 456 or +2567..."
-                          className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 py-3 pl-10 pr-3.5 font-mono text-[16px] font-semibold text-[#F4F7F5] placeholder:font-sans placeholder:text-[15px] placeholder:font-normal placeholder:text-[#9AA8A0]/60 outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
-                        />
-                      </div>
-                    </section>
+                            <span>{m.nickname}</span>
+                            <span className="font-mono text-[12px] opacity-75">
+                              · {m.number.slice(-4)}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSavedMeter(m.number)}
+                            className="ml-0.5 text-[#9AA8A0] hover:text-[#F4F7F5]"
+                            aria-label={`Remove ${m.nickname}`}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </motion.div>
+                      );
+                    })}
 
-                    {/* Pending PIN Prompt Status */}
-                    {pendingTx && paymentMessage && (
-                      <div className="flex items-center gap-3 rounded-2xl border border-[#00D26A]/35 bg-[#00D26A]/10 px-4 py-3.5 text-[14px] text-[#F4F7F5] backdrop-blur-xl shadow-[0_0_24px_rgba(0,210,106,0.15)]">
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#00D26A]" />
-                        <p className="font-semibold text-[#00D26A]">
-                          {paymentMessage}
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Inline Validation Message */}
-                    {formError && (
-                      <p className="rounded-xl border border-white/[0.08] bg-[#111613]/80 px-3.5 py-2.5 text-[13px] font-medium text-[#F4F7F5] backdrop-blur-xl">
-                        {formError}
-                      </p>
-                    )}
-
-                    {/* Primary Button — always "Buy Token" */}
                     <motion.button
                       whileTap={FAST_TAP}
                       type="button"
-                      onClick={handleBuyToken}
-                      disabled={isSubmitting || Boolean(pendingTx)}
-                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#00D26A] py-3.5 text-[16px] font-bold text-[#050A07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.35),0_10px_28px_rgba(0,210,106,0.28)] transition hover:bg-[#00B85C] disabled:cursor-not-allowed disabled:opacity-70"
+                      onClick={() => setShowSaveMeter((v) => !v)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-[#00D26A]/45 bg-[#00D26A]/10 px-3 py-1.5 text-[13px] font-medium whitespace-nowrap text-[#00D26A] transition hover:bg-[#00D26A]/15"
                     >
-                      {(isSubmitting || pendingTx) && (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      )}
-                      Buy Token
+                      <Plus className="h-3.5 w-3.5" />
+                      Save
                     </motion.button>
+                  </div>
 
-                    {/* Subtle Zero Data Secondary USSD Links */}
-                    {!isOnline && (
-                      <div className="pt-1 text-center text-[13px] font-medium text-[#9AA8A0]">
-                        <span>Or dial USSD (copies meter): </span>
-                        <button
-                          type="button"
-                          onClick={() => handleUssdFallback("*165#", "MTN")}
-                          className="font-semibold text-[#F4F7F5] underline underline-offset-2"
-                        >
-                          *165# (MTN)
-                        </button>
-                        <span> · </span>
-                        <button
-                          type="button"
-                          onClick={() => handleUssdFallback("*185#", "Airtel")}
-                          className="font-semibold text-[#F4F7F5] underline underline-offset-2"
-                        >
-                          *185# (Airtel)
-                        </button>
-                        {ussdNotice && (
-                          <p className="mt-1 text-[#00D26A]">{ussdNotice}</p>
-                        )}
+                  <input
+                    id="meter-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={11}
+                    value={meterDigits}
+                    onChange={(e) => {
+                      setMeterNumber(
+                        e.target.value.replace(/\D/g, "").slice(0, 11)
+                      );
+                      setShowCheckoutCard(false);
+                      setFormError(null);
+                    }}
+                    placeholder="Enter 11-digit Yaka meter"
+                    className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3.5 py-3 font-mono text-[16px] font-semibold tracking-wider text-[#F4F7F5] placeholder:font-sans placeholder:text-[15px] placeholder:font-normal placeholder:tracking-normal placeholder:text-[#9AA8A0]/60 outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
+                  />
+
+                  {/* Inline Quick-Save Meter Row */}
+                  {showInlineSaveRow && (
+                    <div className="mt-3 space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0B0E0C]/80 p-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {NICKNAME_SUGGESTIONS.map((name) => (
+                          <motion.button
+                            key={name}
+                            whileTap={FAST_TAP}
+                            type="button"
+                            onClick={() => setMeterNickname(name)}
+                            className={`rounded-full border px-3 py-1 text-[13px] font-medium transition ${
+                              meterNickname === name
+                                ? "border-[#00D26A] bg-[#00D26A]/15 text-[#00D26A]"
+                                : "border-white/[0.08] bg-[#111613]/80 text-[#9AA8A0] hover:text-[#F4F7F5]"
+                            }`}
+                          >
+                            {name}
+                          </motion.button>
+                        ))}
                       </div>
-                    )}
-                  </>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={meterNickname}
+                          onChange={(e) => setMeterNickname(e.target.value)}
+                          placeholder="Custom label"
+                          maxLength={16}
+                          className="min-w-0 flex-1 rounded-xl border border-white/[0.08] bg-[#111613]/80 px-3 py-2 text-[14px] font-medium text-[#F4F7F5] placeholder:text-[#9AA8A0]/60 outline-none focus:border-[#00D26A]"
+                        />
+                        <motion.button
+                          whileTap={FAST_TAP}
+                          type="button"
+                          onClick={() => handleSaveMeter()}
+                          className="shrink-0 rounded-xl bg-[#00D26A] px-3.5 py-2 text-[13px] font-semibold text-[#050A07] transition hover:bg-[#00B85C]"
+                        >
+                          Save Meter
+                        </motion.button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* Amount Selection Card */}
+                <section className={`${GLASS_CARD} p-4`}>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <label
+                      htmlFor="amount-input"
+                      className="text-[15px] font-semibold text-[#F4F7F5]"
+                    >
+                      Amount (UGX)
+                    </label>
+                    <span className="text-[13px] font-medium text-[#9AA8A0]">
+                      Min 5,000
+                    </span>
+                  </div>
+
+                  <div className="mb-3 grid grid-cols-4 gap-2">
+                    {PRESET_AMOUNTS.map((preset) => {
+                      const active = powerAmount === preset.value;
+                      return (
+                        <motion.button
+                          key={preset.value}
+                          whileTap={FAST_TAP}
+                          type="button"
+                          onClick={() => {
+                            setAmountInput(String(preset.value));
+                            setShowCheckoutCard(false);
+                            setFormError(null);
+                          }}
+                          className={`rounded-xl border py-2.5 text-[14px] font-semibold transition ${
+                            active
+                              ? "border-[#00D26A]/80 bg-[#00D26A]/15 text-[#00D26A] shadow-[inset_0_1px_0_0_rgba(0,210,106,0.25),0_0_16px_rgba(0,210,106,0.16)]"
+                              : "border-white/[0.08] bg-[#0B0E0C]/75 text-[#F4F7F5] hover:border-[#00D26A]/40"
+                          }`}
+                        >
+                          {preset.label}
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[#9AA8A0]">
+                      UGX
+                    </span>
+                    <input
+                      id="amount-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={5000}
+                      step={500}
+                      value={amountInput}
+                      onChange={(e) => {
+                        setAmountInput(e.target.value);
+                        setShowCheckoutCard(false);
+                        setFormError(null);
+                      }}
+                      placeholder="10000"
+                      className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 py-3 pl-13 pr-3.5 font-mono text-[16px] font-semibold text-[#F4F7F5] outline-none transition focus:border-[#00D26A] focus:shadow-[0_0_0_3px_rgba(0,210,106,0.12)]"
+                    />
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between border-t border-white/[0.08] pt-2.5 text-[13px]">
+                    <span className="font-medium text-[#9AA8A0]">
+                      Estimated Units
+                    </span>
+                    <span className="font-mono font-semibold text-[#00D26A]">
+                      ~{units} kWh
+                    </span>
+                  </div>
+                </section>
+
+                {/* Inline Validation Message */}
+                {formError && (
+                  <p className="rounded-xl border border-white/[0.08] bg-[#111613]/80 px-3.5 py-2.5 text-[13px] font-medium text-[#F4F7F5] backdrop-blur-xl">
+                    {formError}
+                  </p>
                 )}
+
+                {/* Primary Buy Token Button */}
+                <motion.button
+                  whileTap={FAST_TAP}
+                  type="button"
+                  onClick={handleBuyToken}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#00D26A] py-3.5 text-[16px] font-bold text-[#050A07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.35),0_10px_28px_rgba(0,210,106,0.28)] transition hover:bg-[#00B85C]"
+                >
+                  <Zap className="h-4 w-4" />
+                  Buy Token
+                </motion.button>
+
+                {/* Choose Mobile Money Direct Checkout Card */}
+                <AnimatePresence>
+                  {showCheckoutCard && isValidMeterNumber(meterDigits) && (
+                    <motion.section
+                      initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                      transition={{ duration: 0.18, ease: "easeOut" }}
+                      className={`${GLASS_CARD} border-[#00D26A]/35 p-4`}
+                    >
+                      <div className="mb-3 flex items-center justify-between">
+                        <h2 className="text-[15px] font-semibold text-[#F4F7F5]">
+                          Choose Mobile Money
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => setShowCheckoutCard(false)}
+                          className="rounded-lg p-1 text-[#9AA8A0] hover:text-[#F4F7F5]"
+                          aria-label="Close payment options"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="mb-3.5 inline-flex w-full items-center gap-1.5 rounded-xl border border-[#00D26A]/30 bg-[#00D26A]/10 px-3 py-2 text-[13px] font-semibold text-[#00D26A]">
+                        <Check className="h-4 w-4 shrink-0" />
+                        <span className="truncate">
+                          Ready for {activeSavedMeter?.nickname || "Meter"} (
+                          <span className="font-mono">{meterDigits}</span>) •{" "}
+                          {formatUGX(powerAmount)}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <motion.a
+                          whileTap={FAST_TAP}
+                          href={buildMtnUssdHref(meterDigits, powerAmount)}
+                          className="flex w-full items-center justify-between rounded-xl border border-[#FFCC00]/45 bg-[#FFCC00]/10 px-4 py-3.5 text-[15px] font-bold text-[#F4F7F5] shadow-[0_6px_18px_rgba(255,204,0,0.08)] transition hover:border-[#FFCC00]/75 hover:bg-[#FFCC00]/15"
+                        >
+                          <span className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[#FFCC00]/50 bg-[#FFCC00]/20 text-[#FFCC00]">
+                              <Smartphone className="h-4 w-4" />
+                            </span>
+                            Pay with MTN MoMo
+                          </span>
+                          <ArrowRight className="h-4 w-4 text-[#FFCC00]" />
+                        </motion.a>
+
+                        <motion.a
+                          whileTap={FAST_TAP}
+                          href={buildAirtelUssdHref(meterDigits, powerAmount)}
+                          className="flex w-full items-center justify-between rounded-xl border border-[#FF3B30]/45 bg-[#FF3B30]/10 px-4 py-3.5 text-[15px] font-bold text-[#F4F7F5] shadow-[0_6px_18px_rgba(255,59,48,0.08)] transition hover:border-[#FF3B30]/75 hover:bg-[#FF3B30]/15"
+                        >
+                          <span className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[#FF3B30]/50 bg-[#FF3B30]/20 text-[#FF5E57]">
+                              <Smartphone className="h-4 w-4" />
+                            </span>
+                            Pay with Airtel Money
+                          </span>
+                          <ArrowRight className="h-4 w-4 text-[#FF5E57]" />
+                        </motion.a>
+                      </div>
+
+                      <div className="mt-3.5 space-y-1 border-t border-white/[0.08] pt-3 text-[12px] font-medium text-[#9AA8A0]">
+                        <p>
+                          1. Tap your network to confirm directly with your PIN
+                        </p>
+                        <p>
+                          2. Save your 20-digit SMS token in Saved Tokens.
+                        </p>
+                      </div>
+                    </motion.section>
+                  )}
+                </AnimatePresence>
               </motion.div>
             )}
 
@@ -1194,7 +1007,7 @@ export default function YakaFastApp() {
                 {...FAST_TAB_TRANSITION}
                 className="space-y-4"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div>
                     <h1 className="text-[15px] font-semibold text-[#F4F7F5]">
                       Saved Tokens
@@ -1206,16 +1019,27 @@ export default function YakaFastApp() {
                   <motion.button
                     whileTap={FAST_TAP}
                     type="button"
-                    onClick={() => {
-                      setSmsError(null);
-                      setShowSmsModal(true);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#111613]/70 px-3 py-2 text-[13px] font-semibold text-[#00D26A] backdrop-blur-xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)] transition hover:border-[#00D26A]/50"
+                    onClick={handlePasteYakaSmsClick}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#00D26A] px-3.5 py-2.5 text-[13px] font-bold text-[#050A07] shadow-[0_6px_18px_rgba(0,210,106,0.24)] transition hover:bg-[#00B85C]"
                   >
-                    <Plus className="h-4 w-4" />
-                    Save SMS
+                    <ClipboardPaste className="h-4 w-4" />+ Paste Yaka SMS
                   </motion.button>
                 </div>
+
+                {/* Inline feedback banner after pasting/sharing */}
+                <AnimatePresence>
+                  {vaultBanner && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      className="flex items-center gap-2 rounded-xl border border-[#00D26A]/35 bg-[#00D26A]/10 px-3.5 py-2.5 text-[13px] font-semibold text-[#00D26A]"
+                    >
+                      <Check className="h-4 w-4 shrink-0" />
+                      <span>{vaultBanner}</span>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 {succeededVaultItems.length === 0 ? (
                   <div className={`${GLASS_CARD} px-5 py-10 text-center`}>
@@ -1224,8 +1048,8 @@ export default function YakaFastApp() {
                       No tokens saved yet
                     </p>
                     <p className="mt-1 text-[13px] font-medium text-[#9AA8A0]">
-                      Purchased tokens appear here and stay available with 0 MB
-                      data.
+                      Copy your Yaka SMS and tap + Paste Yaka SMS, or share it
+                      straight to YakaFast.
                     </p>
                   </div>
                 ) : (
@@ -1252,21 +1076,18 @@ export default function YakaFastApp() {
 
                         <div className="pr-16">
                           <p className="text-[13px] font-medium text-[#9AA8A0]">
-                            {item.meterNickname
-                              ? `${item.meterNickname} · ${item.meterNumber}`
-                              : `Meter ${item.meterNumber}`}
+                            {item.meterNumber
+                              ? item.meterNickname
+                                ? `${item.meterNickname} · ${item.meterNumber}`
+                                : `Meter ${item.meterNumber}`
+                              : "Yaka Token"}
                           </p>
-                          {item.ownerName && (
-                            <p className="mt-0.5 text-[12px] font-medium text-[#00D26A]">
-                              {item.ownerName}
-                            </p>
-                          )}
                           <p className="mt-1 font-mono text-[16px] font-bold tracking-wider text-[#F4F7F5]">
                             {item.token}
                           </p>
                         </div>
 
-                        <div className="mt-2.5 flex items-center gap-3 text-[13px] font-medium text-[#9AA8A0]">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[13px] font-medium text-[#9AA8A0]">
                           {item.powerAmount > 0 && (
                             <span className="font-mono">
                               {formatUGX(item.powerAmount)}
@@ -1294,7 +1115,7 @@ export default function YakaFastApp() {
                           <motion.button
                             whileTap={FAST_TAP}
                             type="button"
-                            onClick={() => copyText(item.token!, item.id)}
+                            onClick={() => copyText(item.token, item.id)}
                             className="flex items-center justify-center gap-1.5 rounded-xl bg-[#00D26A] py-2.5 text-[13px] font-semibold text-[#050A07] shadow-[0_4px_14px_rgba(0,210,106,0.22)] transition hover:bg-[#00B85C]"
                           >
                             {copiedId === item.id ? (
@@ -1313,7 +1134,7 @@ export default function YakaFastApp() {
                             whileTap={FAST_TAP}
                             href={buildWhatsAppShareUrl({
                               meterNumber: item.meterNumber,
-                              token: item.token!,
+                              token: item.token,
                               units: item.units,
                               powerAmount: item.powerAmount,
                             })}
@@ -1329,6 +1150,8 @@ export default function YakaFastApp() {
                     ))}
                   </div>
                 )}
+
+                <AdSlot slotId="saved-tokens" />
               </motion.div>
             )}
 
@@ -1396,7 +1219,7 @@ export default function YakaFastApp() {
                     </span>
                   </p>
 
-                  <div className="mt-4 space-y-2.5 border-t border-white/[0.08] pt-3 text-[13px]">
+                  <div className="mt-4 space-y-2 border-t border-white/[0.08] pt-3 text-[13px]">
                     <div className="flex items-center justify-between">
                       <span className="font-medium text-[#9AA8A0]">
                         Power Value
@@ -1407,16 +1230,10 @@ export default function YakaFastApp() {
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="font-medium text-[#9AA8A0]">
-                        Service Fee
+                        Approx. Tariff
                       </span>
                       <span className="font-mono font-semibold text-[#F4F7F5]">
-                        {formatUGX(estFee)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[15px] font-semibold">
-                      <span className="text-[#F4F7F5]">Total to Pay</span>
-                      <span className="font-mono text-[#F4F7F5]">
-                        {formatUGX(estAmount + estFee)}
+                        UGX 805 / kWh
                       </span>
                     </div>
                   </div>
@@ -1427,6 +1244,7 @@ export default function YakaFastApp() {
                   type="button"
                   onClick={() => {
                     setAmountInput(String(Math.max(5000, estAmount || 5000)));
+                    setShowCheckoutCard(false);
                     setActiveTab("buy");
                   }}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#00D26A] py-3.5 text-[16px] font-bold text-[#050A07] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.35),0_10px_28px_rgba(0,210,106,0.28)] transition hover:bg-[#00B85C]"
@@ -1434,6 +1252,8 @@ export default function YakaFastApp() {
                   Buy These Units Now
                   <ArrowRight className="h-4 w-4" />
                 </motion.button>
+
+                <AdSlot slotId="units" />
               </motion.div>
             )}
           </AnimatePresence>
@@ -1477,9 +1297,9 @@ export default function YakaFastApp() {
           </div>
         </nav>
 
-        {/* Save SMS Token Modal */}
+        {/* Clean Paste Yaka SMS Fallback Modal */}
         <AnimatePresence>
-          {showSmsModal && (
+          {showPasteModal && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1496,11 +1316,14 @@ export default function YakaFastApp() {
               >
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="text-[15px] font-semibold text-[#F4F7F5]">
-                    Save SMS Token
+                    Paste Yaka SMS
                   </h2>
                   <button
                     type="button"
-                    onClick={() => setShowSmsModal(false)}
+                    onClick={() => {
+                      setShowPasteModal(false);
+                      setSmsError(null);
+                    }}
                     className="rounded-lg p-1 text-[#9AA8A0] hover:text-[#F4F7F5]"
                     aria-label="Close modal"
                   >
@@ -1508,70 +1331,59 @@ export default function YakaFastApp() {
                   </button>
                 </div>
 
-                <div className="space-y-3">
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#9AA8A0]">
-                      20-Digit Token
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={smsTokenInput}
-                      onChange={(e) =>
-                        setSmsTokenInput(formatTokenGroups(e.target.value))
-                      }
-                      placeholder="1234-5678-9012-3456-7890"
-                      className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3 py-2.5 font-mono text-[16px] font-semibold tracking-wider text-[#F4F7F5] outline-none focus:border-[#00D26A]"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#9AA8A0]">
-                      Meter Number (11 digits)
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={11}
-                      value={smsMeterInput}
-                      onChange={(e) =>
-                        setSmsMeterInput(
-                          e.target.value.replace(/\D/g, "").slice(0, 11)
-                        )
-                      }
-                      placeholder="04212345678"
-                      className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3 py-2.5 font-mono text-[16px] font-semibold tracking-wider text-[#F4F7F5] outline-none focus:border-[#00D26A]"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#9AA8A0]">
-                      Amount UGX (optional)
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      value={smsAmountInput}
-                      onChange={(e) => setSmsAmountInput(e.target.value)}
-                      placeholder="10000"
-                      className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 px-3 py-2.5 font-mono text-[16px] font-semibold text-[#F4F7F5] outline-none focus:border-[#00D26A]"
-                    />
-                  </div>
+                <p className="mb-2.5 text-[12px] font-medium text-[#9AA8A0]">
+                  Paste the full SMS message — we automatically pull out the
+                  20-digit token, meter number, amount, and units.
+                </p>
 
-                  {smsError && (
-                    <p className="text-[13px] font-medium text-[#F4F7F5]">
-                      {smsError}
+                <textarea
+                  rows={4}
+                  value={rawSmsInput}
+                  onChange={(e) => {
+                    setRawSmsInput(e.target.value);
+                    setSmsError(null);
+                  }}
+                  placeholder="e.g. Token: 1234-5678-9012-3456-7890 Meter: 04212345678 Units: 12.4 kWh UGX 10,000"
+                  className="w-full resize-none rounded-xl border border-white/[0.08] bg-[#0B0E0C]/85 p-3 text-[13px] font-medium text-[#F4F7F5] placeholder:text-[#9AA8A0]/55 outline-none transition focus:border-[#00D26A]"
+                />
+
+                {/* Live Regex Extraction Preview */}
+                {parsedModalSms && (
+                  <div className="mt-3 space-y-1 rounded-xl border border-[#00D26A]/30 bg-[#00D26A]/10 p-3 text-[12px]">
+                    <p className="font-semibold text-[#00D26A]">
+                      ✓ Ready to save
                     </p>
-                  )}
+                    <p className="font-mono font-bold text-[#F4F7F5]">
+                      {parsedModalSms.token}
+                    </p>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[#9AA8A0]">
+                      {parsedModalSms.meterNumber && (
+                        <span>Meter: {parsedModalSms.meterNumber}</span>
+                      )}
+                      {parsedModalSms.units ? (
+                        <span>~{parsedModalSms.units} kWh</span>
+                      ) : null}
+                      {parsedModalSms.powerAmount > 0 && (
+                        <span>{formatUGX(parsedModalSms.powerAmount)}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                  <motion.button
-                    whileTap={FAST_TAP}
-                    type="button"
-                    onClick={handleSaveSmsToken}
-                    disabled={savingSms}
-                    className="w-full rounded-xl bg-[#00D26A] py-2.5 text-[15px] font-bold text-[#050A07] shadow-[0_6px_18px_rgba(0,210,106,0.25)] transition hover:bg-[#00B85C] disabled:opacity-70"
-                  >
-                    {savingSms ? "Saving..." : "Save to Vault"}
-                  </motion.button>
-                </div>
+                {smsError && (
+                  <p className="mt-2.5 text-[12px] font-medium text-[#FF5E57]">
+                    {smsError}
+                  </p>
+                )}
+
+                <motion.button
+                  whileTap={FAST_TAP}
+                  type="button"
+                  onClick={handleSaveManualSms}
+                  className="mt-3.5 w-full rounded-xl bg-[#00D26A] py-2.5 text-[14px] font-bold text-[#050A07] shadow-[0_6px_18px_rgba(0,210,106,0.25)] transition hover:bg-[#00B85C]"
+                >
+                  Save to Vault
+                </motion.button>
               </motion.div>
             </motion.div>
           )}

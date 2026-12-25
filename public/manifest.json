@@ -1,12 +1,19 @@
 {
   "name": "YakaFast",
   "short_name": "YakaFast",
-  "description": "Fast prepaid UEDCL / Yaka electricity tokens in Uganda via MTN MoMo & Airtel Money.",
+  "description": "Fast standalone prepaid UEDCL / Yaka electricity helper & offline token vault for Uganda.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#070908",
   "theme_color": "#070908",
   "orientation": "portrait",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "text": "sms"
+    }
+  },
   "icons": [
     {
       "src": "/icon-192.png",

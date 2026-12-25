@@ -1,28 +1,27 @@
 # YakaFast
 
-Mobile-first Next.js (App Router, TypeScript, Tailwind CSS) Progressive Web App for buying prepaid UEDCL / Yaka electricity tokens in Uganda via Mobile Money (MTN MoMo & Airtel Money).
+100% standalone, offline-ready Next.js (App Router, TypeScript, Tailwind CSS) Progressive Web App for buying prepaid UEDCL / Yaka electricity tokens in Uganda directly through MTN MoMo & Airtel Money—with zero third-party payment gateways and zero API keys required.
 
 ## Features
 
-- **Buy Yaka**: Meter details right at the top with saved meter chips (`localStorage`), nickname saver, `11/11` digit counter, quick presets (`5k`, `10k`, `20k`, `50k`), fee/kWh breakdown, and automatic MTN/Airtel detection.
-- **0 MB Mode**: Cache-first Service Worker (`public/sw.js`), Firestore IndexedDB offline persistence, and automatic pre-filled native SMS fallback (`YAKA <meter> <amount> [payerPhone]`) plus quick `*165#` / `*185#` USSD links when offline.
-- **Token Vault**: Real-time Firestore list of 20-digit tokens with 1-tap copy, WhatsApp share, delete confirmation, and a compact `+ Save SMS Token` modal.
-- **Estimator**: UGX-to-kWh calculator (~UGX 805/kWh) that pre-fills the Buy Yaka tab.
-- **Server-Side API Routes**:
-  - `POST /api/pay` — validates input & initiates Ssentezo `/deposit` USSD PIN prompt.
-  - `POST /api/status` — polls Ssentezo `/get_status/{externalReference}` and issues a sandbox 20-digit token (`// TODO: Plug in live Yaka biller API here`).
-  - `POST /api/webhook/ssentezo` — verifies `SSENTEZO_WEBHOOK_SECRET` (if set) and acknowledges HTTP 200.
-  - `POST /api/sms-order` — parses `YAKA <meterNumber> <powerAmount> [optionalPayerPhone]` from SMS gateway webhooks.
+- **Up to 5 Saved Meters**: Horizontal scrollable meter chips (`Home · 4989`, `Shop · 3737`, etc.) stored in `localStorage` (`yakafast_meters`). Saving a new meter adds it to the front (keeping up to 5 unique meters) and tapping `×` removes only that meter.
+- **Direct Carrier Checkout**: Enter an 11-digit meter number and UGX amount, tap **Buy Token**, and launch **Pay with MTN MoMo** or **Pay with Airtel Money** directly—with meter number auto-copied as backup and zero raw USSD codes shown in the UI.
+- **1-Tap Smart SMS Paste & Offline Vault**: Tap **+ Paste Yaka SMS** to read the clipboard (or paste manually) and automatically extract the 20-digit token, meter number, UGX amount, and kWh units into both `localStorage` (`yakafast_saved_tokens`) and optional Cloud Firestore (via silent Firebase Anonymous Auth).
+- **Auto-Detect Clipboard Token (`visibilitychange`)**: Returning to YakaFast with a new 20-digit Yaka token on the clipboard triggers a floating emerald toast with 1-tap **Save Now**.
+- **Android PWA Share Target**: Share a Yaka SMS directly from Android Messages to YakaFast (`/?sms=...`) to extract and save the token automatically.
+- **Clean Monetization Slots**: Ad-free checkout on `Buy Yaka`, with labeled Adsterra-ready **Sponsored** container slots on `Saved Tokens` and `Units`.
 
 ## Setup
 
-1. Copy `.env.example` to `.env.local` and fill in your Firebase and Ssentezo credentials.
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Run locally:
-   ```bash
-   npm run dev
-   ```
-4. Deploy on Vercel and add the same environment variables in Project Settings.
+```bash
+npm install
+npm run dev
+```
+
+Build for production:
+
+```bash
+npm run build
+```
+
+Optional: copy `.env.example` to `.env.local` and add your Firebase public config to enable Cloud Firestore sync alongside offline `localStorage`.

@@ -1,5 +1,3 @@
-export type NetworkProvider = "MTN" | "AIRTEL" | null;
-
 export interface SavedMeter {
   number: string;
   nickname: string;
@@ -11,25 +9,26 @@ export interface YakaTransaction {
   externalReference: string;
   meterNumber: string;
   meterNickname?: string;
-  ownerName?: string;
   powerAmount: number;
-  serviceFee: number;
-  totalAmount: number;
-  payerPhone: string;
-  network?: NetworkProvider;
-  status: "PENDING" | "SUCCEEDED" | "FAILED";
-  token?: string;
+  serviceFee?: number;
+  totalAmount?: number;
+  status: "SUCCEEDED";
+  token: string;
   units?: number;
-  source?: "MOMO" | "SMS";
+  source?: "SMS" | "CLIPBOARD" | "SHARE";
   createdAt: number;
 }
 
-export function calculateServiceFee(powerAmount: number): number {
-  if (!Number.isFinite(powerAmount) || powerAmount <= 0) return 0;
-  return powerAmount <= 10000
-    ? 800
-    : Math.max(1000, Math.round(powerAmount * 0.045));
+export interface ParsedYakaSms {
+  token: string;
+  tokenDigits: string;
+  meterNumber: string;
+  powerAmount: number;
+  units?: number;
 }
+
+export const YAKA_TOKEN_REGEX =
+  /(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/;
 
 export function estimateUnits(powerAmount: number): number {
   if (!Number.isFinite(powerAmount) || powerAmount <= 0) return 0;
@@ -38,39 +37,6 @@ export function estimateUnits(powerAmount: number): number {
 
 export function formatUGX(amount: number): string {
   return `UGX ${Math.round(amount).toLocaleString("en-UG")}`;
-}
-
-export function normalizeUgPhone(raw: string): string | null {
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length === 10 && digits.startsWith("07")) {
-    return `256${digits.slice(1)}`;
-  }
-  if (digits.length === 12 && digits.startsWith("2567")) {
-    return digits;
-  }
-  if (digits.length === 9 && digits.startsWith("7")) {
-    return `256${digits}`;
-  }
-  return null;
-}
-
-export function detectNetwork(raw: string): NetworkProvider {
-  const digits = raw.replace(/\D/g, "");
-  let local = "";
-  if (digits.startsWith("256")) {
-    local = digits.slice(3);
-  } else if (digits.startsWith("0")) {
-    local = digits.slice(1);
-  } else {
-    local = digits;
-  }
-
-  if (local.length < 2) return null;
-  const prefix = local.slice(0, 2);
-
-  if (["76", "77", "78", "39"].includes(prefix)) return "MTN";
-  if (["70", "74", "75", "20"].includes(prefix)) return "AIRTEL";
-  return null;
 }
 
 export function isValidMeterNumber(raw: string): boolean {
@@ -82,30 +48,104 @@ export function formatTokenGroups(token: string): string {
   return digits.replace(/(\d{4})(?=\d)/g, "$1-");
 }
 
+export function extractTokenDigits(raw: string): string | null {
+  const match = raw.match(YAKA_TOKEN_REGEX);
+  if (!match) return null;
+  const digits = match[1].replace(/\D/g, "");
+  return digits.length === 20 ? digits : null;
+}
+
+/**
+ * Extracts a 20-digit Yaka token, 11-digit meter number, kWh units,
+ * and UGX amount from a raw Yaka / UEDCL / Umeme SMS message.
+ */
+export function parseYakaSms(rawText: string): ParsedYakaSms | null {
+  if (!rawText || typeof rawText !== "string") return null;
+
+  const tokenDigits = extractTokenDigits(rawText);
+  if (!tokenDigits) return null;
+
+  const formattedToken = formatTokenGroups(tokenDigits);
+
+  // Strip the matched 20-digit token before searching for meter/amount/units
+  const withoutToken = rawText.replace(YAKA_TOKEN_REGEX, " ");
+
+  // Meter number (prefer labeled match, otherwise first standalone 11-digit number)
+  let meterNumber = "";
+  const labeledMeter = withoutToken.match(
+    /(?:meter(?:\s*(?:no|num|number))?|mtr|account|acc)[\s:#.-]*(\d{11})(?!\d)/i
+  );
+  if (labeledMeter) {
+    meterNumber = labeledMeter[1];
+  } else {
+    const anyMeter = withoutToken.match(/(?<!\d)(\d{11})(?!\d)/);
+    if (anyMeter) {
+      meterNumber = anyMeter[1];
+    }
+  }
+
+  // Units (kWh)
+  let units: number | undefined;
+  const unitsMatch = withoutToken.match(
+    /(?:units?[\s:#.-]*)?(\d+(?:\.\d+)?)\s*(?:kwh|kw\s*h|units?)\b/i
+  );
+  if (unitsMatch) {
+    const parsedUnits = parseFloat(unitsMatch[1]);
+    if (Number.isFinite(parsedUnits) && parsedUnits > 0) {
+      units = Math.round(parsedUnits * 10) / 10;
+    }
+  } else {
+    const labeledUnits = withoutToken.match(
+      /units?[\s:#.-]*(\d+(?:\.\d+)?)/i
+    );
+    if (labeledUnits) {
+      const parsedUnits = parseFloat(labeledUnits[1]);
+      if (Number.isFinite(parsedUnits) && parsedUnits > 0) {
+        units = Math.round(parsedUnits * 10) / 10;
+      }
+    }
+  }
+
+  // UGX Amount
+  let powerAmount = 0;
+  const ugxMatch = withoutToken.match(
+    /(?:ugx|ush|shs?)[\s.:]*([\d,]+(?:\.\d{1,2})?)/i
+  );
+  if (ugxMatch) {
+    const parsed = Math.round(Number(ugxMatch[1].replace(/,/g, "")));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      powerAmount = parsed;
+    }
+  } else {
+    const labeledAmt = withoutToken.match(
+      /(?:amount|amt|paid|total|cost|value)[\s.:]*(?:ugx|ush|shs?)?[\s.:]*([\d,]+(?:\.\d{1,2})?)/i
+    );
+    if (labeledAmt) {
+      const parsed = Math.round(Number(labeledAmt[1].replace(/,/g, "")));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        powerAmount = parsed;
+      }
+    }
+  }
+
+  // Fallback: estimate units from amount if SMS omitted kWh
+  if (units === undefined && powerAmount > 0) {
+    units = estimateUnits(powerAmount);
+  }
+
+  return {
+    token: formattedToken,
+    tokenDigits,
+    meterNumber,
+    powerAmount,
+    units,
+  };
+}
+
 export function generateExternalReference(): string {
   const ts = Date.now().toString(36).toUpperCase();
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `YF-${ts}-${rand}`;
-}
-
-export function generateYakaToken(meterNumber: string, powerAmount: number): {
-  token: string;
-  units: number;
-  meterNumber: string;
-  powerAmount: number;
-} {
-  // TODO: Plug in live Yaka biller API here
-  const groups: string[] = [];
-  for (let i = 0; i < 5; i++) {
-    const part = Math.floor(1000 + Math.random() * 9000).toString();
-    groups.push(part);
-  }
-  return {
-    token: groups.join("-"),
-    units: Math.round((powerAmount / 805) * 10) / 10,
-    meterNumber,
-    powerAmount,
-  };
 }
 
 export function buildWhatsAppShareUrl(tx: {
@@ -116,10 +156,25 @@ export function buildWhatsAppShareUrl(tx: {
 }): string {
   const lines = [
     `*YakaFast Electricity Token*`,
-    `Meter: ${tx.meterNumber}`,
+    tx.meterNumber ? `Meter: ${tx.meterNumber}` : "",
     `Token: ${tx.token}`,
     tx.units ? `Units: ~${tx.units} kWh` : "",
-    `Amount: ${formatUGX(tx.powerAmount)}`,
+    tx.powerAmount > 0 ? `Amount: ${formatUGX(tx.powerAmount)}` : "",
   ].filter(Boolean);
   return `https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+export function buildMtnUssdHref(meterNumber: string, amount: number): string {
+  const cleanMeter = meterNumber.replace(/\D/g, "").slice(0, 11);
+  const cleanAmount = Math.max(0, Math.round(amount));
+  return `tel:*165*4*1*${cleanMeter}*${cleanAmount}%23`;
+}
+
+export function buildAirtelUssdHref(
+  meterNumber: string,
+  amount: number
+): string {
+  const cleanMeter = meterNumber.replace(/\D/g, "").slice(0, 11);
+  const cleanAmount = Math.max(0, Math.round(amount));
+  return `tel:*185*4*1*${cleanMeter}*${cleanAmount}%23`;
 }
