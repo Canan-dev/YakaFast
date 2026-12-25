@@ -42,11 +42,13 @@ import {
   type YakaTransaction,
 } from "@/lib/yaka";
 import { AdSlot } from "@/components/AdSlot";
+import { ChristmasSnow } from "@/components/ChristmasSnow";
 
 type TabId = "buy" | "vault" | "estimator";
 
 const METERS_STORAGE_KEY = "yakafast_meters";
 const SAVED_TOKENS_STORAGE_KEY = "yakafast_saved_tokens";
+const SNOW_STORAGE_KEY = "yakafast_christmas_snow";
 const PRESET_AMOUNTS = [
   { label: "5k", value: 5000 },
   { label: "10k", value: 10000 },
@@ -87,6 +89,7 @@ export default function YakaFastApp() {
   const [isOnline, setIsOnline] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [uid, setUid] = useState<string | null>(null);
+  const [snowEnabled, setSnowEnabled] = useState(true);
 
   // Buy Yaka state
   const [meterNumber, setMeterNumber] = useState("");
@@ -304,6 +307,24 @@ export default function YakaFastApp() {
       // ignore storage errors
     }
     setLocalSavedTokens(readStoredTokens());
+    try {
+      const savedSnow = window.localStorage.getItem(SNOW_STORAGE_KEY);
+      if (savedSnow === "off") setSnowEnabled(false);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleSnow = useCallback(() => {
+    setSnowEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SNOW_STORAGE_KEY, next ? "on" : "off");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   // Silent Firebase Anonymous Auth on load (optional cloud sync)
@@ -607,6 +628,8 @@ export default function YakaFastApp() {
 
   return (
     <div className="relative min-h-dvh overflow-x-clip bg-[#070908] text-[#F4F7F5]">
+      <ChristmasSnow enabled={snowEnabled} />
+
       {/* Subtle ambient emerald radial glow behind the top of the screen */}
       <div
         aria-hidden="true"
@@ -676,22 +699,38 @@ export default function YakaFastApp() {
               <div className="text-[18px] font-bold tracking-tight text-[#F4F7F5]">
                 YakaFast
               </div>
-              <div className="text-[11px] font-medium text-[#8A9990]">
-                Instant Yaka Tokens
+              <div className="text-[11px] font-medium text-[#B8D6C6]/90">
+                🎄 Merry Christmas • Fast Yaka
               </div>
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00D26A]/25 bg-[#00D26A]/10 px-3 py-1 text-[12px] font-medium text-[#00D26A]">
-            {isOnline ? (
-              <>
-                <span className="h-1.5 w-1.5 rounded-full bg-[#00D26A]" />
-                Fast &amp; Safe
-              </>
-            ) : (
-              <>⚡ Offline Ready</>
-            )}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleSnow}
+              aria-label={snowEnabled ? "Turn off snowfall" : "Turn on snowfall"}
+              title={snowEnabled ? "Turn off snow" : "Turn on snow"}
+              className={`flex h-7 w-7 items-center justify-center rounded-full border text-[13px] transition ${
+                snowEnabled
+                  ? "border-[#A8F5CC]/35 bg-[#00D26A]/15 opacity-100"
+                  : "border-white/[0.08] bg-[#111613]/70 opacity-50 hover:opacity-80"
+              }`}
+            >
+              ❄️
+            </button>
+
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00D26A]/25 bg-[#00D26A]/10 px-3 py-1 text-[12px] font-medium text-[#00D26A]">
+              {isOnline ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#00D26A]" />
+                  Fast &amp; Safe
+                </>
+              ) : (
+                <>⚡ Offline Ready</>
+              )}
+            </span>
+          </div>
         </header>
 
         {/* Main Content Area with Fast 150ms GPU Transitions */}
